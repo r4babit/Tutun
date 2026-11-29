@@ -223,15 +223,16 @@ fun HomeScreen(act: MainActivity) {
         ApplyBar(act)
         ActionTiles(sheet) { sheet = it }
         Spacer(Modifier.height(12.dp))
-        val busy = status == VpnStatus.STARTING
+        val busy = status.isConnecting
         Button(
-            onClick = { if (connected || busy) TutunVpnService.stop(act) else act.connect() },
+            enabled = !busy,
+            onClick = { if (connected) TutunVpnService.stop(act) else act.connect() },
             modifier = Modifier.fillMaxWidth().height(60.dp),
             shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (connected || busy) Color(0xFFEDEDED) else C.on,
                 contentColor = if (connected || busy) Color.Black else Color.White),
-        ) { Text(if (connected || busy) tr("Отключить") else if (status == VpnStatus.FAILED) tr("Повторить подключение") else tr("Подключить"), fontSize = 19.sp, fontWeight = FontWeight.Bold) }
+        ) { Text(if (status == VpnStatus.STARTING) tr("Подключение…") else if (status == VpnStatus.RECONNECTING) tr("Переподключение…") else if (connected) tr("Отключить") else if (status == VpnStatus.FAILED) tr("Повторить подключение") else tr("Подключить"), fontSize = 19.sp, fontWeight = FontWeight.Bold) }
         Spacer(Modifier.height(18.dp))
     }
 

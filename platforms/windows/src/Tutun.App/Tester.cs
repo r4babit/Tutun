@@ -11,7 +11,7 @@ namespace Tutun.App;
 /// Проверка серверов «по-настоящему»: временное ядро xray (и sing-box для TUIC/Hysteria2-obfs) от имени пользователя
 /// открывает свой локальный порт на каждый сервер, через который идёт запрос к тестовому адресу.
 /// В режиме «Весь трафик» эти ядра идут мимо VPN (правило process_path в sing-box).
-public sealed class TestHarness : IDisposable
+public sealed class TestHarness : IAsyncDisposable
 {
     public Dictionary<string, int> Ports { get; }
     readonly List<Process> processes;
@@ -19,7 +19,9 @@ public sealed class TestHarness : IDisposable
 
     TestHarness(Dictionary<string, int> ports, List<Process> procs, string dir) { Ports = ports; processes = procs; this.dir = dir; }
 
-    public void Dispose()
+    public ValueTask DisposeAsync() => new(Task.Run(() => Cleanup(processes, dir)));
+
+    static void Cleanup(List<Process> processes, string dir)
     {
         foreach (var p in processes) { try { if (!p.HasExited) p.Kill(true); p.WaitForExit(1000); } catch { } p.Dispose(); }
         try { Directory.Delete(dir, true); } catch { }
@@ -40,7 +42,7 @@ public sealed class TestHarness : IDisposable
                 var (xcfg, hcfg, ports) = Configs(list, settings);
                 var xPath = Path.Combine(dir, "x.json");
                 await File.WriteAllTextAsync(xPath, xcfg, ct);
-                var (code, output) = await RunAsync(Paths.Xray, ["run", "-test", "-c", xPath]);
+                var (code, output) = await RunAsync(Paths.Xray, ["run", "-test", "-c", xPath], ct);
                 if (code != 0)
                 {
                     lastError = output;
@@ -75,8 +77,7 @@ public sealed class TestHarness : IDisposable
         {
             if (!handedOff)
             {
-                foreach (var p in procs) { try { p.Kill(true); } catch { } }
-                try { Directory.Delete(dir, true); } catch { }
+                await Task.Run(() => Cleanup(procs, dir));
             }
         }
     }
@@ -197,14 +198,22 @@ public sealed class TestHarness : IDisposable
         return Process.Start(psi) ?? throw new InvalidOperationException("Не запустить " + Path.GetFileName(exe));
     }
 
-    static async Task<(int, string)> RunAsync(string exe, string[] args)
+    static async Task<(int, string)> RunAsync(string exe, string[] args, CancellationToken ct)
     {
         var psi = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment["XRAY_LOCATION_ASSET"] = Paths.BinDir;
         using var p = Process.Start(psi)!;
         var o = p.StandardOutput.ReadToEndAsync(); var e = p.StandardError.ReadToEndAsync();
-        await p.WaitForExitAsync();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        try { await p.WaitForExitAsync(deadline.Token); }
+        catch (OperationCanceledException)
+        {
+            try { p.Kill(true); } catch (InvalidOperationException) { }
+            ct.ThrowIfCancellationRequested();
+            throw new TimeoutException("Ядро не завершило проверку конфигурации");
+        }
         return (p.ExitCode, await o + await e);
     }
 

@@ -170,12 +170,15 @@ enum Tester {
     // MARK: helpers
 
     private static func stopProcesses(_ processes: [Process]) {
-        for p in processes where p.isRunning { p.terminate() }
-        let deadline = Date().addingTimeInterval(1)
-        while processes.contains(where: \.isRunning), Date() < deadline { usleep(20_000) }
-        for p in processes where p.isRunning { kill(p.processIdentifier, SIGKILL) }
-        for p in processes { p.waitUntilExit() }
-        liveLock.lock(); live.removeAll { p in processes.contains { $0 === p } }; liveLock.unlock()
+        // These disposable probe children have no state to flush. Foundation reaps
+        // them asynchronously. Waiting here would block the UI during probe cleanup.
+        liveLock.lock()
+        defer { liveLock.unlock() }
+        for p in processes {
+            guard let index = live.firstIndex(where: { $0 === p }) else { continue }
+            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            live.remove(at: index)
+        }
     }
 
     /// При выходе из Tutun: ядра проверки не должны пережить приложение.

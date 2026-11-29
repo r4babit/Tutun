@@ -36,6 +36,7 @@ import java.net.Proxy
 import java.net.URL
 
 enum class VpnStatus { STOPPED, STARTING, RUNNING, RECONNECTING, FAILED;
+    val isConnecting get() = this == STARTING || this == RECONNECTING
     val isActive get() = this == STARTING || this == RUNNING || this == RECONNECTING
 }
 
@@ -67,7 +68,10 @@ class TutunVpnService : VpnService() {
             Thread(task, "Tutun-native").apply { isDaemon = true }
         }.asCoroutineDispatcher()
         fun start(ctx: Context) {
-            try { ctx.startForegroundService(Intent(ctx, TutunVpnService::class.java).setAction(ACTION_START)) }
+            try {
+                ctx.startForegroundService(Intent(ctx, TutunVpnService::class.java).setAction(ACTION_START))
+                VpnState.status.value = VpnStatus.STARTING
+            }
             catch (e: Exception) { Repo.message.value = "Android не разрешил фоновый запуск. Откройте Tutun и подключитесь из приложения." }
         }
         fun stop(ctx: Context) {
@@ -423,7 +427,7 @@ class TutunVpnService : VpnService() {
         val stop = PendingIntent.getService(this, 1, Intent(this, TutunVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_lock_lock)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setContentTitle("Tutun").setContentText(text).setContentIntent(open).setOngoing(true)
-            .addAction(Notification.Action.Builder(null, tr("Отключить"), stop).build()).build()
+            .apply { if (!VpnState.status.value.isConnecting) addAction(Notification.Action.Builder(null, tr("Отключить"), stop).build()) }.build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, n)
     }

@@ -79,7 +79,12 @@ public partial class App : Application
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add(L.T("Открыть Tutun"), null, (_, _) => ShowWindow());
         menu.Items.Add(L.T("Выход"), null, (_, _) => Quit());
-        menu.Opening += (_, _) => toggle.Text = L.T(AppModel.Shared.IsConnected ? "Отключить" : "Подключить");
+        menu.Opening += (_, _) =>
+        {
+            var model = AppModel.Shared;
+            toggle.Text = L.T(model.ToggleTitle);
+            toggle.Enabled = !model.Busy && model.ConnectionProgress == null;
+        };
         tray.ContextMenuStrip = menu;
         tray.MouseClick += (_, ev) => { if (ev.Button != WinForms.MouseButtons.Left) return;
             if (trayPanel is { IsVisible: true }) { trayPanel.Close(); return; }

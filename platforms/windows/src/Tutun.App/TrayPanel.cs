@@ -62,8 +62,8 @@ internal sealed class TrayPanel : Window
         status.Text = L.T(StatusText.Title(model.Status, model.DaemonReachable));
         status.Foreground = B(StatusText.Color(model.Status, model.DaemonReachable));
         country.Text = model.CurrentCountryName ?? model.SelectionTitle;
-        toggle.Content = L.T(!model.DaemonReachable || model.DaemonOutdated ? "Открыть Tutun" : model.IsConnected ? "Отключить" : "Подключить");
-        toggle.IsEnabled = !model.Busy;
+        toggle.Content = L.T(!model.DaemonReachable || model.DaemonOutdated ? "Открыть Tutun" : model.ToggleTitle);
+        toggle.IsEnabled = !model.Busy && model.ConnectionProgress == null;
         servers.Rebuild();
     }
 }

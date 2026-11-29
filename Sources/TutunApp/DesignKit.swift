@@ -47,6 +47,21 @@ enum Palette {
     }
 }
 
+enum ConnectionAction: Equatable {
+    case connect, connecting, reconnecting, disconnect, retry
+
+    init(_ status: DaemonStatus, requested: Bool) {
+        if requested { self = .connecting; return }
+        switch status.state {
+        case .starting: self = .connecting
+        case .reconnecting: self = .reconnecting
+        case .running: self = status.healthy == nil ? .connecting : .disconnect
+        case .failed: self = .retry
+        case .stopped: self = status.blocking == true ? .retry : .connect
+        }
+    }
+}
+
 /// Слова состояния.
 enum StatusText {
     static func title(_ s: DaemonStatus, reachable: Bool) -> String {

@@ -26,7 +26,9 @@ class QuickTile : TileService() {
     override fun onDestroy() { job?.cancel(); super.onDestroy() }
 
     override fun onClick() {
-        val on = VpnState.status.value.isActive
+        val status = VpnState.status.value
+        if (status.isConnecting) return
+        val on = status.isActive
         if (on) { TutunVpnService.stop(this); return }
         if (VpnService.prepare(this) != null) {
             // Разрешение на VPN ещё не дано — открываем приложение.
@@ -47,7 +49,8 @@ class QuickTile : TileService() {
     private fun update(st: VpnStatus) {
         val t = qsTile ?: return
         t.state = when (st) {
-            VpnStatus.RUNNING, VpnStatus.RECONNECTING, VpnStatus.STARTING -> Tile.STATE_ACTIVE
+            VpnStatus.RECONNECTING, VpnStatus.STARTING -> Tile.STATE_UNAVAILABLE
+            VpnStatus.RUNNING -> Tile.STATE_ACTIVE
             else -> Tile.STATE_INACTIVE
         }
         if (Build.VERSION.SDK_INT >= 29) t.subtitle = when (st) {

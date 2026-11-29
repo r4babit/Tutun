@@ -71,14 +71,45 @@ object SingBoxHelper {
         return sys ?: fallback.takeIf { AddressPolicy.isIpLiteral(it) } ?: "77.88.8.8"
     }
 
-    class Running internal constructor(private val process: Process, private val output: StringBuilder) {
+    class Running private constructor(private val process: Process) {
+        private val output = StringBuilder()
+        @Volatile private var pid = 0
         val alive: Boolean get() = process.isAlive
         fun waitForExit() { runCatching { process.waitFor() } }
         fun stop() {
             process.destroy()
-            if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly()
+            if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) && process.isAlive) {
+                // On Android destroyForcibly can send the same signal as destroy.
+                // A stopped child needs SIGKILL to release its listening ports.
+                val child = pid
+                if (child > 1) android.os.Process.killProcess(child) else process.destroyForcibly()
+                process.waitFor(1, java.util.concurrent.TimeUnit.SECONDS)
+            }
         }
         internal fun tail(): String = synchronized(output) { output.toString() }
+
+        companion object {
+            internal fun launch(args: List<String>, dir: File, name: String): Running {
+                // exec preserves the shell PID. Arguments are passed separately from shell code.
+                val command = listOf("/system/bin/sh", "-c", "echo \$\$; exec \"\$@\"", "tutun-helper") + args
+                val process = ProcessBuilder(command).directory(dir).redirectErrorStream(true).start()
+                val child = Running(process)
+                Thread({
+                    runCatching {
+                        process.inputStream.bufferedReader().use { reader ->
+                            child.pid = reader.readLine()?.toIntOrNull() ?: 0
+                            reader.forEachLine { line ->
+                                synchronized(child.output) {
+                                    child.output.append(line).append('\n')
+                                    if (child.output.length > 4000) child.output.delete(0, child.output.length - 4000)
+                                }
+                            }
+                        }
+                    }
+                }, "Tutun-singbox-$name").apply { isDaemon = true }.start()
+                return child
+            }
+        }
     }
 
     /**
@@ -91,22 +122,14 @@ object SingBoxHelper {
         val file = File(dir, "config.json")
         file.writeText(config)
         file.setReadable(false, false); file.setReadable(true, true)
-        val process = try {
-            ProcessBuilder(bin.absolutePath, "run", "-c", file.absolutePath, "-D", dir.absolutePath)
-                .directory(dir).redirectErrorStream(true).start()
+        val running = try {
+            Running.launch(listOf(bin.absolutePath, "run", "-c", file.absolutePath, "-D", dir.absolutePath), dir, name)
         } catch (e: Exception) { file.delete(); throw IllegalStateException("sing-box не запустился") }
-        val output = StringBuilder()
-        Thread({
-            runCatching { process.inputStream.bufferedReader().forEachLine { line ->
-                synchronized(output) { output.append(line).append('\n'); if (output.length > 4000) output.delete(0, output.length - 4000) }
-            } }
-        }, "Tutun-singbox-$name").apply { isDaemon = true }.start()
-        val running = Running(process, output)
         try {
             val deadline = System.currentTimeMillis() + 8000
             for (k in 0 until count) {
                 while (!listening(basePort + k)) {
-                    check(process.isAlive) { "sing-box (TUIC/Hysteria2) не принял конфиг" }
+                    check(running.alive) { "sing-box (TUIC/Hysteria2) не принял конфиг" }
                     check(System.currentTimeMillis() < deadline) { "sing-box (TUIC/Hysteria2) не ответил" }
                     Thread.sleep(50)
                 }

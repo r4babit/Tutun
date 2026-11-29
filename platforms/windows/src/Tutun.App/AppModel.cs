@@ -51,6 +51,7 @@ public sealed class AppModel
     public bool Testing;
     public string? SpeedTesting;
     public bool Busy;
+    public bool ConnectRequested { get; private set; }
     public double SpeedUp, SpeedDown;
     public List<double> History = Enumerable.Repeat(0.0, 60).ToList();
     public bool UpdatingSubs;
@@ -138,6 +139,16 @@ public sealed class AppModel
     public void NotifyChanged() => Raise();
 
     // MARK: производные
+
+    public string? ConnectionProgress => ConnectRequested ? "Подключение…" : Status.State switch {
+        TunnelState.Starting => "Подключение…",
+        TunnelState.Running when Status.Healthy == null => "Подключение…",
+        TunnelState.Reconnecting => "Переподключение…",
+        _ => null
+    };
+
+    public string ToggleTitle => ConnectionProgress ?? (Status.State == TunnelState.Failed ? "Повторить подключение" :
+        IsConnected || Status.EmergencyBlock ? "Отключить" : "Подключить");
 
     public bool IsConnected => Status.State is TunnelState.Running or TunnelState.Reconnecting or TunnelState.Starting;
     public bool ServiceInstalled => Installer.ServiceInstalled;
@@ -397,7 +408,11 @@ public sealed class AppModel
         finally { lastState = st; lastActive = Status.ActiveOutbound; }
     }
 
-    public Task Toggle() => IsConnected ? Disconnect() : Connect();
+    public Task Toggle()
+    {
+        if (Busy || ConnectionProgress != null) return Task.CompletedTask;
+        return IsConnected || (Status.State == TunnelState.Stopped && Status.EmergencyBlock) ? Disconnect() : Connect();
+    }
 
     public async Task Connect()
     {
@@ -415,7 +430,7 @@ public sealed class AppModel
         if (candidates.Count == 0) { Message = "Нет подходящих серверов"; return; }
         var chain = settings.ChainServerID is { } cid ? Servers.FirstOrDefault(s => s.Id == cid) : null;
         if (chain != null && candidates.Any(c => c.Id == chain.Id)) chain = null;
-        Busy = true; Raise();
+        Busy = true; ConnectRequested = true; Raise();
         try
         {
             var dropped = new List<string>();
@@ -456,7 +471,7 @@ public sealed class AppModel
             }
             Message = "Не удалось подключиться: ядро не приняло несколько серверов подряд";
         }
-        finally { Busy = false; Raise(); }
+        finally { ConnectRequested = false; Busy = false; Raise(); }
     }
 
     static string ClashSecret(AppSettings s) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("clash" + s.Hwid))[..12]);
@@ -872,7 +887,7 @@ public sealed class AppModel
             // Не больше 120 серверов за раз: портов и процессов хватает, сеть не перегружается.
             foreach (var chunk in usable.Chunk(120))
             {
-                using var h = await TestHarness.StartAsync(chunk.ToList(), settings);
+                await using var h = await TestHarness.StartAsync(chunk.ToList(), settings);
                 foreach (var s in chunk.Where(s => !h.Ports.ContainsKey(s.Id))) Pings[s.Id] = -1;
                 using var gate = new SemaphoreSlim(10);
                 var timeout = TimeSpan.FromSeconds(Math.Max(2, settings.TestTimeout));
@@ -897,7 +912,7 @@ public sealed class AppModel
         SpeedTesting = s.Id; Raise();
         try
         {
-            using var h = await TestHarness.StartAsync([s], Applied);
+            await using var h = await TestHarness.StartAsync([s], Applied);
             if (!h.Ports.TryGetValue(s.Id, out var port)) { Message = "Сервер не принят ядром"; return; }
             if (await TestHarness.SpeedAsync(port) is { } bps) { Speeds[s.Id] = bps; Message = $"{DisplayName(s)}: {Format.Mbps(bps)}"; }
             else { Speeds[s.Id] = 0; Message = L.F("%@: не удалось скачать тестовый файл", DisplayName(s)); }

@@ -79,6 +79,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var geoUpdateRequested = false
     @Published private(set) var geoUpdateError: String?
     @Published var busy = false
+    @Published private(set) var connectRequested = false
     @Published var message: String?
     @Published var speedUp: Double = 0
     @Published var speedDown: Double = 0
@@ -437,7 +438,8 @@ final class AppModel: ObservableObject {
         guard !candidates.isEmpty else { message = tr("Нет подходящих серверов"); return }
         let chain = settings.chainServerID.flatMap { id in servers.first { $0.id == id } }
             .flatMap { c in candidates.contains(where: { $0.id == c.id }) ? nil : c }
-        busy = true; defer { busy = false }
+        busy = true; connectRequested = true
+        defer { connectRequested = false; busy = false }
         var dropped: [String] = []
         // Если ядро забракует какой-то сервер (ошибка «tag pN»), убираем его и пробуем снова.
         for _ in 0..<6 {

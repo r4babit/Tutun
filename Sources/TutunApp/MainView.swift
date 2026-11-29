@@ -321,6 +321,7 @@ struct StatusColumn: View {
     }
 
     @ViewBuilder var mainButton: some View {
+        let action = ConnectionAction(m.status, requested: m.connectRequested)
         if let stage = m.daemonInstallStage {
             // Вместо кнопки — что сейчас происходит: нажать второй раз нечего.
             HStack(spacing: 8) {
@@ -333,12 +334,22 @@ struct StatusColumn: View {
             .padding(.vertical, 14)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.brand.opacity(0.45)))
             .accessibilityElement(children: .combine)
+        } else if action == .connecting || action == .reconnecting {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(action == .reconnecting ? tr("Переподключение…") : tr("Подключение…"))
+            }
+            .frame(maxWidth: .infinity)
+            .font(.system(size: 16, weight: .bold))
+            .padding(.vertical, 14)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Dark.card))
+            .accessibilityElement(children: .combine)
         } else if !m.daemonReachable || m.daemonOutdated {
             Button { Task { await m.installDaemon() } } label: {
                 Text(m.daemonInstalled ? tr("Обновить службу") : tr("Установить службу")).frame(maxWidth: .infinity)
             }
             .buttonStyle(BigButton(fill: Palette.brand, text: .white)).disabled(m.busy)
-        } else if m.status.blocking == true || (m.status.state == .failed && m.status.mode != nil) {
+        } else if action == .retry {
             HStack {
                 Button { Task { await m.connect() } } label: {
                     Text(tr("Повторить")).frame(maxWidth: .infinity)

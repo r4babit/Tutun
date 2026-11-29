@@ -4,7 +4,7 @@
     <TargetFramework>net9.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
-    <TutunDir>$(ProgramW6432)\Tutun</TutunDir>
+    <TutunDir Condition="'$(TutunDir)' == ''">$(ProgramW6432)\Tutun</TutunDir>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="..\..\..\src\Tutun.App\Assets\tutun.ico" Link="Assets\tutun.ico" />

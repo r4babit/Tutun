@@ -242,7 +242,7 @@ public sealed class MainWindow : Window
         leftTop.Content = top;
 
         // Кнопки перестраиваются только при смене их состояния — иначе ежесекундное обновление съедало бы клики.
-        var sig = $"{m.Panel}|{m.Busy}|{m.IsConnected}|{m.DaemonReachable}|{m.DaemonOutdated}|{m.Status.State}|{m.Status.EmergencyBlock}|{m.Status.Mode}|{m.ServiceStage}";
+        var sig = $"{m.Panel}|{m.ConnectionProgress}|{m.Busy}|{m.IsConnected}|{m.DaemonReachable}|{m.DaemonOutdated}|{m.Status.State}|{m.Status.EmergencyBlock}|{m.Status.Mode}|{m.ServiceStage}";
         if (sig != bottomSignature)
         {
             bottomSignature = sig;
@@ -366,7 +366,12 @@ public sealed class MainWindow : Window
     {
         if (m.ServiceStage is { } stage)
             return new Button { Style = S("BigButton"), Content = L.T(stage), IsEnabled = false, Background = B("Brand") };
-        if (m.DaemonReachable && !m.DaemonOutdated && m.Status.State == TunnelState.Failed)
+        var state = m.Status.State;
+        if (m.ConnectionProgress is { } label)
+        {
+            return new Button { Style = S("BigButton"), Content = L.T(label), IsEnabled = false };
+        }
+        if (m.DaemonReachable && !m.DaemonOutdated && state == TunnelState.Failed)
         {
             var actions = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, IsEnabled = !m.Busy };
             actions.Children.Add(Btn("Повторить подключение", () => _ = m.Connect(), primary: true));
