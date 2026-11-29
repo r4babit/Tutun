@@ -88,20 +88,49 @@ public static class Installer
         // 3. Служба — своей копией в папке service: обновление приложения её не трогает,
         // новая версия службы ставится только этой кнопкой («Обновить службу», с подтверждением администратора).
         var svcDir = Path.Combine(dst, "service");
-        CopyServiceFiles(dst, svcDir);
-        CopyDir(Paths.AppCores(dst), Path.Combine(svcDir, "bin"));
-        var exe = Path.Combine(svcDir, "Tutun.Service.exe");
-        if (ServiceController.GetServices().Any(s => s.ServiceName == Paths.ServiceName))
-            Sc("config", Paths.ServiceName, "binPath=", $"\"{exe}\"", "start=", "auto");
-        else
-            Sc("create", Paths.ServiceName, "binPath=", $"\"{exe}\"", "start=", "auto", "DisplayName=", "Tutun VPN");
-        Sc("description", Paths.ServiceName, "Держит VPN-подключение Tutun независимо от окна программы.");
-        Sc("failure", Paths.ServiceName, "reset=", "86400", "actions=", "restart/2000/restart/5000/restart/10000");
-        using (var sc = new ServiceController(Paths.ServiceName))
+        var token = Guid.NewGuid().ToString("N");
+        var stage = Path.Combine(dst, "service.stage." + token);
+        var previous = Path.Combine(dst, "service.old." + token);
+        var movedOld = false;
+        var movedNew = false;
+        try
         {
-            sc.Start();
-            sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
+            // Windows can retain an image mapping after the service process exits.
+            // Build a complete directory and swap it; never overwrite a mapped DLL.
+            CopyServiceFiles(dst, stage);
+            CopyDir(Paths.AppCores(dst), Path.Combine(stage, "bin"));
+            if (Directory.Exists(svcDir)) { Directory.Move(svcDir, previous); movedOld = true; }
+            Directory.Move(stage, svcDir);
+            movedNew = true;
+            var exe = Path.Combine(svcDir, "Tutun.Service.exe");
+            if (ServiceController.GetServices().Any(s => s.ServiceName == Paths.ServiceName))
+                Sc("config", Paths.ServiceName, "binPath=", $"\"{exe}\"", "start=", "auto");
+            else
+                Sc("create", Paths.ServiceName, "binPath=", $"\"{exe}\"", "start=", "auto", "DisplayName=", "Tutun VPN");
+            Sc("description", Paths.ServiceName, "Держит VPN-подключение Tutun независимо от окна программы.");
+            Sc("failure", Paths.ServiceName, "reset=", "86400", "actions=", "restart/2000/restart/5000/restart/10000");
+            using (var sc = new ServiceController(Paths.ServiceName))
+            {
+                sc.Start();
+                sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
+            }
         }
+        catch
+        {
+            if (movedOld)
+            {
+                if (movedNew) { StopService(); Directory.Move(svcDir, stage); }
+                Directory.Move(previous, svcDir);
+                using var restored = new ServiceController(Paths.ServiceName);
+                if (restored.Status == ServiceControllerStatus.Stopped) restored.Start();
+            }
+            throw;
+        }
+        finally
+        {
+            try { if (Directory.Exists(stage)) Directory.Delete(stage, true); } catch (IOException) { }
+        }
+        try { if (movedOld) Directory.Delete(previous, true); } catch (IOException) { }
 
         // 4. Ярлык в меню «Пуск» для всех пользователей.
         try
@@ -138,6 +167,24 @@ public static class Installer
             try { sc.Stop(); } catch { }
             sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
         }
+        // SCM can report STOPPED while the old executable still maps clrjit.dll.
+        // Wait for the service and only its private cores before replacing files.
+        var dir = Path.Combine(ProgramFilesDir, "service");
+        foreach (var exe in new[] { Path.Combine(dir, "Tutun.Service.exe"), Path.Combine(dir, "bin", "xray.exe"), Path.Combine(dir, "bin", "sing-box.exe") })
+            foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
+                using (process)
+                {
+                    try
+                    {
+                        if (process.HasExited || process.SessionId != 0 ||
+                            !string.Equals(process.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)) continue;
+                        if (process.WaitForExit(3000)) continue;
+                        process.Kill();
+                        if (!process.WaitForExit(5000))
+                            throw new IOException($"Прежний процесс службы PID {process.Id} ещё завершается");
+                    }
+                    catch (InvalidOperationException) when (process.HasExited) { }
+                }
     }
 
     static void Sc(params string[] args)
@@ -163,7 +210,9 @@ public static class Installer
         foreach (var d in Directory.GetDirectories(appDir))
         {
             var name = Path.GetFileName(d);
-            if (name is "cores" or "bin" or "l10n" or "service") continue;
+            if (name is "cores" or "bin" or "l10n" or "service" ||
+                name.StartsWith("service.stage.", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("service.old.", StringComparison.OrdinalIgnoreCase)) continue;
             CopyDir(d, Path.Combine(svcDir, name));
         }
     }

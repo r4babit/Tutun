@@ -205,12 +205,24 @@ public sealed class Supervisor
         var ports = new List<int> { Paths.SocksPort, Paths.HttpPort, Paths.ApiPort };
         if (mode == ConnectionMode.Tun) ports.Add(Paths.ClashPort);
         if (plan.Settings.AllowLAN) { ports.Add(plan.Settings.LanSocksPort); ports.Add(plan.Settings.LanHttpPort); }
-        var listening = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Select(e => e.Port).ToHashSet();
-        var busy = ports.Where(listening.Contains).ToList();
+        List<int> BusyPorts()
+        {
+            var listening = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Select(e => e.Port).ToHashSet();
+            return ports.Where(listening.Contains).ToList();
+        }
+        var busy = BusyPorts();
         if (busy.Count > 0)
         {
-            desired.Active = false; SaveDesired(); state = TunnelState.Stopped; firewall.Release();
-            return Fail($"Порт {string.Join(", ", busy)} занят другой программой — закройте другой VPN-клиент и подключитесь снова");
+            KillStrays();
+            var deadline = Stopwatch.StartNew();
+            while ((busy = BusyPorts()).Count > 0 && deadline.Elapsed < TimeSpan.FromSeconds(3)) Thread.Sleep(100);
+        }
+        if (busy.Count > 0)
+        {
+            since = null;
+            state = TunnelState.Failed;
+            failReason = $"Не освободились порты {string.Join(", ", busy)}. Проверьте, не использует ли их другой VPN.";
+            return Fail(failReason);
         }
 
         // При переключении серверов в режиме TUN с аварийной блокировкой трафик держим, пока поднимается новый туннель.
@@ -384,12 +396,6 @@ public sealed class Supervisor
         healthy = null; latencyMs = null; healthFailStreak = 0;
         if (desired.HasHelper && helper == null && File.Exists(HelperConfigPath)) StartHelper();
         if (!StartXray()) { ScheduleXrayRestart(); return; }
-        if (!WaitPort(Paths.SocksPort, TimeSpan.FromSeconds(8)))
-        {
-            Log.Write("xray не открыл порт за 8 с");
-            if (xray is { } p) { xray = null; Kill(p); }
-            ScheduleXrayRestart(); return;
-        }
         BringUpFront();
     }
 
@@ -440,8 +446,17 @@ public sealed class Supervisor
         var gen = generation;
         var p = Spawn(Paths.Xray, ["run", "-c", XrayConfigPath], XrayEnv, "xray");
         if (p == null) return false;
+        // Only one path handles a startup failure: register the exit handler after readiness.
+        // Otherwise HasExited in the readiness loop can also schedule a second restart.
+        if (!WaitPort(p, Paths.SocksPort, TimeSpan.FromSeconds(8)))
+        {
+            Log.Write("xray не открыл локальный порт");
+            Kill(p);
+            p.Dispose();
+            return false;
+        }
         xray = p;
-        p.Exited += (_, _) => { lock (gate) XrayExited(p, gen); };
+        WatchExit(p, () => XrayExited(p, gen));
         return true;
     }
 
@@ -451,7 +466,7 @@ public sealed class Supervisor
         var p = Spawn(Paths.SingBox, ["run", "-c", SingBoxConfigPath, "-D", Paths.RunDir], null, "sing-box");
         if (p == null) return false;
         singBox = p;
-        p.Exited += (_, _) => { lock (gate) SingBoxExited(p, gen); };
+        WatchExit(p, () => SingBoxExited(p, gen));
         return true;
     }
 
@@ -461,16 +476,24 @@ public sealed class Supervisor
         var p = Spawn(Paths.SingBox, ["run", "-c", HelperConfigPath, "-D", Paths.RunDir], null, "tuic/hy2");
         if (p == null) return;
         helper = p;
-        p.Exited += (_, _) =>
+        WatchExit(p, () =>
         {
-            lock (gate)
-            {
-                if (gen != generation || helper != p || !desired.Active) return;
-                helper = null; restarts++;
-                Log.Write($"Вспомогательное ядро завершилось (код {SafeExit(p)}), перезапуск через 2 с");
-                _ = Task.Delay(2000).ContinueWith(_ => { lock (gate) if (gen == generation && helper == null && desired.Active) StartHelper(); });
-            }
-        };
+            if (gen != generation || helper != p || !desired.Active) return;
+            helper = null; restarts++;
+            Log.Write($"Вспомогательное ядро завершилось (код {SafeExit(p)}), перезапуск через 2 с");
+            _ = Task.Delay(2000).ContinueWith(_ => { lock (gate) if (gen == generation && helper == null && desired.Active) StartHelper(); });
+        });
+    }
+
+    void WatchExit(Process p, Action exited)
+    {
+        // Process can raise Exited under its own lock while StopProcesses holds gate
+        // and calls Process APIs. Never acquire gate on the Process callback stack.
+        p.Exited += (_, _) => ThreadPool.QueueUserWorkItem(_ =>
+        {
+            lock (gate) exited();
+        });
+        p.EnableRaisingEvents = true;
     }
 
     void XrayExited(Process p, int gen)
@@ -541,9 +564,8 @@ public sealed class Supervisor
             lock (gate)
             {
                 if (gen != generation || !desired.Active || xray != null) return;
-                if (!StartXray() || !WaitPort(Paths.SocksPort, TimeSpan.FromSeconds(8)))
+                if (!StartXray())
                 {
-                    if (xray is { } p) { xray = null; Kill(p); }
                     ScheduleXrayRestart(); return;
                 }
                 BringUpFront();
@@ -558,7 +580,7 @@ public sealed class Supervisor
         {
             if (p == null) continue;
             Kill(p);
-            try { p.WaitForExit(4000); } catch { }
+            p.Dispose();
         }
         singBox = null; xray = null; helper = null;
         SetSystemProxy(false);
@@ -568,15 +590,26 @@ public sealed class Supervisor
     /// Ядра, оставшиеся от прошлого запуска службы (обычно их снимает объект задания).
     void KillStrays()
     {
-        foreach (var name in new[] { "xray", "sing-box" })
-            foreach (var p in Process.GetProcessesByName(name))
+        foreach (var exe in new[] { Paths.Xray, Paths.SingBox })
+        {
+            foreach (var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
             {
-                try
+                using (p)
                 {
-                    if (p.MainModule?.FileName is { } f && f.StartsWith(Paths.BinDir, StringComparison.OrdinalIgnoreCase)) p.Kill();
+                    try
+                    {
+                        // Only the service copy in session zero. Interactive probes and
+                        // other VPN installations can legitimately use the same binary name.
+                        if (p.SessionId != 0 || p.HasExited ||
+                            !string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)) continue;
+                        Log.Write($"Завершаю оставшееся ядро службы: {p.ProcessName} PID {p.Id}");
+                        Kill(p);
+                    }
+                    catch (InvalidOperationException) { } // Already exited.
+                    catch (Exception e) { Log.Write("Не проверить оставшееся ядро: " + e.Message); }
                 }
-                catch { }
             }
+        }
     }
 
     void ProtectAfterTunFailure()
@@ -837,13 +870,13 @@ public sealed class Supervisor
 
     static void TryDelete(string path) { try { File.Delete(path); } catch { } }
 
-    bool WaitPort(int port, TimeSpan timeout)
+    static bool WaitPort(Process core, int port, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            if (TcpOpen(port)) return true;
-            if (xray == null || xray.HasExited) return false;
+            if (core.HasExited) return false;
+            if (TcpOpen(port)) return !core.HasExited;
             Thread.Sleep(100);
         }
         return false;
@@ -872,7 +905,7 @@ public sealed class Supervisor
         if (env != null) foreach (var (k, v) in env) psi.Environment[k] = v;
         try
         {
-            var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            var p = new Process { StartInfo = psi };
             p.OutputDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) Log.Write($"[{tag}] {e.Data}"); };
             p.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) Log.Write($"[{tag}] {e.Data}"); };
             p.Start();
@@ -883,7 +916,16 @@ public sealed class Supervisor
         catch (Exception e) { Log.Write($"Не запустить {tag}: {e.Message}"); return null; }
     }
 
-    static void Kill(Process p) { try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { } }
+    static void Kill(Process p)
+    {
+        try
+        {
+            if (!p.HasExited) p.Kill(); // xray and sing-box are direct, standalone children.
+            if (!p.WaitForExit(3000)) Log.Write($"Ядро PID {p.Id} ещё завершается");
+        }
+        catch (InvalidOperationException) { } // Already exited.
+        catch (Exception e) { Log.Write($"Не остановить ядро PID {p.Id}: {e.Message}"); }
+    }
     static int SafeExit(Process p) { try { return p.ExitCode; } catch { return -1; } }
 
     public static (int, string) RunSync(string exe, string[] args, Dictionary<string, string>? env = null, int timeoutMs = 60000)

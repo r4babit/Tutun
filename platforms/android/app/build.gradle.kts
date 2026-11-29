@@ -19,7 +19,7 @@ android {
         applicationId = "app.tutun"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
+        versionCode = 12
         versionName = rootProject.file("../../VERSION").readText().trim()
         buildConfigField("String", "BUILD_STAMP", "\"${Instant.now()}\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

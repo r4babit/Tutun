@@ -387,6 +387,8 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
     val subs by Repo.subs.collectAsState()
     val pings by Repo.pings.collectAsState()
     val pinging by Repo.pinging.collectAsState()
+    val refreshing by Repo.refreshingSubscriptions.collectAsState()
+    val measuring by Repo.measuringGroup.collectAsState()
     val selection by Repo.selection.collectAsState()
     val scope = rememberCoroutineScope()
     val preferences by Repo.appliedSettings.collectAsState()
@@ -399,7 +401,7 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 16.dp)) {
         SheetTitle(tr("Серверы")) {
             if (pinging) CircularProgressIndicator(Modifier.size(20.dp), color = C.on, strokeWidth = 2.dp)
-            else Icon(Icons.Default.Refresh, tr("Проверить серверы"), tint = C.text2,
+            else Icon(Icons.Default.Speed, tr("Проверить серверы"), tint = C.text2,
                 modifier = Modifier.size(24.dp).clickable { scope.launch { Repo.pingAll() } })
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -453,13 +455,27 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
                 if (list.isEmpty() && subscription == null) continue
                 item(key = "sub-$id") {
                     Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(name, color = C.text2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f).clickable { if (subscription != null) Repo.toggleSubscription(id) })
+                        Row(Modifier.weight(1f).clickable(enabled = subscription != null) { Repo.toggleSubscription(id) },
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (subscription != null) Icon(
+                                if (subscription.collapsed) Icons.Default.ChevronRight else Icons.Default.ExpandMore,
+                                if (subscription.collapsed) tr("Развернуть") else tr("Свернуть"), tint = C.text2)
+                            Text(name, color = C.text2, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            Text("  ${list.size}", color = C.text3, fontSize = 12.sp)
+                        }
+                        if (subscription != null) {
+                            IconButton(enabled = id !in refreshing, onClick = { scope.launch { Repo.updateSubscription(subscription) } }) {
+                                if (id in refreshing) CircularProgressIndicator(Modifier.size(18.dp), color = C.on, strokeWidth = 2.dp)
+                                else Icon(Icons.Default.Refresh, tr("Обновить подписку"), tint = C.text2)
+                            }
+                        }
+                        IconButton(enabled = !pinging && list.isNotEmpty(), onClick = { scope.launch { Repo.pingAll(id) } }) {
+                            if (pinging && measuring == id) CircularProgressIndicator(Modifier.size(18.dp), color = C.on, strokeWidth = 2.dp)
+                            else Icon(Icons.Default.Speed, tr("Проверить задержку"), tint = C.text2)
+                        }
                         if (subscription != null) {
                             IconButton(onClick = { info = id }) { Icon(Icons.Default.Info, tr("Информация о подписке"), tint = C.text2) }
-                            IconButton(onClick = { Repo.toggleSubscription(id) }) {
-                                Icon(if (subscription.collapsed) Icons.Default.ExpandMore else Icons.Default.ExpandLess, tr("Свернуть"), tint = C.text2)
-                            }
                         }
                     }
                 }

@@ -34,6 +34,8 @@ object Repo {
     private var connectionDirty = false
     val selection = MutableStateFlow(Selection())
     val pings = MutableStateFlow<Map<String, Int>>(emptyMap())   // id → мс, -1 — не ответил
+    val refreshingSubscriptions = MutableStateFlow(emptySet<String>())
+    val measuringGroup = MutableStateFlow<String?>(null)
     val pinging = MutableStateFlow(false)
     val profiles = MutableStateFlow<List<RoutingProfile>>(emptyList())
     /** Трафик через VPN по дням: «2026-11-07» → (отдано, получено). */
@@ -158,22 +160,33 @@ object Repo {
     suspend fun updateAll() { subs.value.forEach { updateSubscription(it) } }
 
     suspend fun updateSubscription(sub: Subscription) {
+        if (sub.id in refreshingSubscriptions.value) return
+        refreshingSubscriptions.value += sub.id
         try {
             val (meta, batch) = withContext(Dispatchers.IO) { fetch(sub) }
+            if (subs.value.none { it.id == sub.id }) return
             servers.value = servers.value.filter { it.subId != sub.id } + batch.servers
             // Профили маршрутов от провайдера заменяют прежние профили этой подписки.
             profiles.value = profiles.value.filter { it.subId != sub.id } + batch.profiles.map { it.copy(subId = sub.id) }
             if (batch.profiles.isNotEmpty() && appliedSettings.value.profileId == null) {
                 preferences.immediate({ it.copy(profileId = batch.profiles.first().id) }, ::save)
             }
-            subs.value = subs.value.map { if (it.id == sub.id) meta else it }
+            subs.value = subs.value.map { current ->
+                if (current.id != sub.id) current else meta.copy(
+                    name = if (current.name == sub.name) meta.name else current.name,
+                    collapsed = current.collapsed, enabled = current.enabled, updateIntervalHours = current.updateIntervalHours)
+            }
             connectionChanged()
             save()
-            pingAll()
+            pingAll(sub.id)
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (e: Exception) {
             subs.value = subs.value.map { if (it.id == sub.id) it.copy(lastError = e.message) else it }
             save()
             message.value = "${sub.name}: ${e.message}"
+        } finally {
+            refreshingSubscriptions.value -= sub.id
         }
     }
 
@@ -264,11 +277,12 @@ object Repo {
     // MARK: замеры
 
     /** Настоящий запрос через каждый сервер (временное ядро xray внутри приложения, мимо VPN). */
-    suspend fun pingAll() {
+    suspend fun pingAll(groupId: String? = null) {
         if (pinging.value) return
         pinging.value = true
         try {
-            val list = usable()
+            measuringGroup.value = groupId
+            val list = usable().filter { groupId == null || (it.subId ?: "manual") == groupId }
             val url = appliedSettings.value.testURL
             val sem = Semaphore(8)
             // Серверы TUIC/Hysteria2 замеряются через временный sing-box на своих портах (не мешает работающему VPN).
@@ -298,7 +312,7 @@ object Repo {
             } finally { helper?.let { h -> withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { h.stop() } } }
             pings.value = pings.value + results
             save()
-        } finally { pinging.value = false }
+        } finally { measuringGroup.value = null; pinging.value = false }
     }
 
     // MARK: выбор

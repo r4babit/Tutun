@@ -30,7 +30,7 @@ public sealed class DaemonRequest
 
 public sealed class DaemonStatus
 {
-    public const string DaemonVersion = "1.12-win";
+    public const string DaemonVersion = "1.13-win";
 
     public GeoUpdateProgress? GeoUpdate { get; set; }
     public long Revision { get; set; }
