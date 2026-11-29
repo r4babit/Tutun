@@ -86,5 +86,6 @@
             </intent-filter>
             <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
         </service>
+        <service android:name=".SpeedProbe" android:exported="false" android:process=":speed" />
     </application>
 </manifest>

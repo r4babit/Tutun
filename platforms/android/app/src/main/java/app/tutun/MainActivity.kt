@@ -10,9 +10,14 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -95,6 +100,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                launch {
+                    while (true) { UpdateSession.check(applicationContext, automatic = true); delay(600000) }
+                }
+                launch {
+                    UpdateSession.status.collect { state ->
+                        if (state.step == UpdateStep.Ready && packageManager.canRequestPackageInstalls())
+                            UpdateSession.openInstaller(this@MainActivity)
+                    }
+                }
+            }
+        }
+        Repo.warnExpiring(applicationContext)
         if (Repo.appliedSettings.value.geoAutoUpdate && System.currentTimeMillis() - GeoUpdates.updated.value >= 7L * 86400 * 1000) {
             GeoUpdates.start(applicationContext)
         }
@@ -160,6 +179,7 @@ fun HomeScreen(act: MainActivity) {
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 20.dp)) {
+        if (sheet != Sheet.SETTINGS) DownloadStrip()
         Spacer(Modifier.height(18.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -245,7 +265,7 @@ fun HomeScreen(act: MainActivity) {
             dragHandle = { Box(Modifier.padding(vertical = 10.dp).size(36.dp, 4.dp).clip(CircleShape).background(C.line)) }) {
             Box(Modifier.fillMaxWidth()) {
                 when (s) {
-                    Sheet.ADD -> AddSheet(act, incoming ?: "") { act.importText.value = null; sheet = Sheet.SERVERS }
+                    Sheet.ADD -> AddSheet(act, incoming ?: "", cancel = { act.importText.value = null; sheet = null }) { act.importText.value = null; sheet = Sheet.SERVERS }
                     Sheet.SERVERS -> ServersSheet(onPick = { sel ->
                         Repo.select(sel); sheet = null
                         if (connected) act.connect()
@@ -321,7 +341,7 @@ fun Tile(title: String, icon: ImageVector, selected: Boolean, modifier: Modifier
 // MARK: - Добавить
 
 @Composable
-fun AddSheet(act: MainActivity, initial: String = "", onDone: () -> Unit) {
+fun AddSheet(act: MainActivity, initial: String = "", cancel: () -> Unit, onDone: () -> Unit) {
     val ctx = LocalContext.current
     var text by remember(initial) { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
@@ -345,6 +365,7 @@ fun AddSheet(act: MainActivity, initial: String = "", onDone: () -> Unit) {
                 val cm = ctx.getSystemService(ClipboardManager::class.java)
                 cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.let { text = it }
             }
+            SecondaryButton(tr("Отмена"), Modifier.weight(1f), onClick = cancel)
             PrimaryButton(if (busy) tr("Загружаю…") else tr("Добавить"), Modifier.weight(1f), enabled = text.isNotBlank() && !busy) {
                 busy = true
                 scope.launch { Repo.addFromText(text); busy = false; onDone() }
@@ -396,7 +417,18 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
     var info by remember { mutableStateOf<String?>(null) }
     info?.let { id -> SubscriptionInfoScreen(id) { info = null } }
     var expanded by remember { mutableStateOf(setOf<String>()) }
-    val usable = remember(servers, subs) { Repo.usable() }
+    val scroll = rememberLazyListState()
+    var dragged by remember { mutableStateOf<String?>(null) }
+    val hidden by Repo.hidden.collectAsState()
+    val layouts by Repo.layouts.collectAsState()
+    val unavailable = servers.filter { Repo.serverKey(it) !in hidden && (pings[it.id] ?: 0) < 0 }
+    var confirmPrune by remember { mutableStateOf(false) }
+    if (confirmPrune) AlertDialog(onDismissRequest = { confirmPrune = false },
+        title = { Text("Убрать нерабочие серверы?") },
+        text = { Text("Серверов без ответа: " + unavailable.size) },
+        confirmButton = { TextButton(onClick = { Repo.removeUnreachable(); confirmPrune = false }) { Text(tr("Удалить")) } },
+        dismissButton = { TextButton(onClick = { confirmPrune = false }) { Text(tr("Отмена")) } })
+    val usable = remember(servers, subs, hidden, preferences.deduplicate) { Repo.usable() }
 
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 16.dp)) {
         SheetTitle(tr("Серверы")) {
@@ -404,7 +436,7 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
             else Icon(Icons.Default.Speed, tr("Проверить серверы"), tint = C.text2,
                 modifier = Modifier.size(24.dp).clickable { scope.launch { Repo.pingAll() } })
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.weight(1f), state = scroll, contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 ListRow(selected = selection.kind == "fastest", onClick = { onPick(Selection()) }) {
                     Icon(Icons.Default.Bolt, null, tint = C.on, modifier = Modifier.size(24.dp))
@@ -435,7 +467,7 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
                     if (open) items(c.servers, key = { key + it.id }) { server ->
                         ListRow(selected = selection.kind == "server" && selection.value == server.id, indent = true, onClick = { onPick(Selection("server", server.id)) }) {
                             Text(server.cleanName, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            PingText(pings[server.id]); StarButton("s:${server.id}")
+                            PingText(pings[server.id]); StarButton("s:${server.id}"); ServerActions(server)
                         }
                     }
                 }
@@ -444,18 +476,38 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
                         Text(s.flag ?: "🌐", fontSize = 20.sp); Spacer(Modifier.width(12.dp))
                         Text(s.cleanName, color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         PingText(pings[s.id])
-                        StarButton("s:${s.id}")
+                        StarButton("s:${s.id}"); ServerActions(s)
                     }
                 }
             }
             val groups = subs.map { Triple(it.id, it.name, usable.filter { server -> server.subId == it.id }) } +
                 listOf(Triple("manual", tr("Свои серверы"), usable.filter { it.subId == null }))
-            for ((id, name, list) in groups) {
+            for ((id, name, group) in groups) {
+                val layout = layouts[id] ?: "countries:name"
+                val sort = layout.substringAfter(':')
+                val flat = layout.startsWith("list:")
+                val list = sortServers(group, sort, pings)
                 val subscription = subs.firstOrNull { it.id == id }
-                if (list.isEmpty() && subscription == null) continue
+                if (list.isEmpty() && subscription == null && servers.none { it.subId == null }) continue
                 item(key = "sub-$id") {
                     Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f).clickable(enabled = subscription != null) { Repo.toggleSubscription(id) },
+                        Row(Modifier.weight(1f).background(if (dragged == id) C.selected else Color.Transparent)
+                            .pointerInput(id, subscription != null) {
+                                if (subscription == null) return@pointerInput
+                                var y = 0f
+                                detectDragGesturesAfterLongPress(onDragStart = { point ->
+                                    val header = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "sub-$id" }
+                                    y = (header?.offset ?: 0) + point.y
+                                    dragged = id
+                                }, onDragCancel = { dragged = null }, onDragEnd = {
+                                    val target = scroll.layoutInfo.visibleItemsInfo.lastOrNull { it.key.toString().startsWith("sub-") && it.offset <= y }
+                                    val order = Repo.subs.value
+                                    val from = order.indexOfFirst { it.id == id }
+                                    val to = order.indexOfFirst { "sub-" + it.id == target?.key }
+                                    if (from >= 0 && to >= 0) Repo.moveSubscription(id,to-from)
+                                    dragged = null
+                                }) { change, amount -> change.consume(); y += amount.y }
+                            }.clickable(enabled = subscription != null) { Repo.toggleSubscription(id) },
                             verticalAlignment = Alignment.CenterVertically) {
                             if (subscription != null) Icon(
                                 if (subscription.collapsed) Icons.Default.ChevronRight else Icons.Default.ExpandMore,
@@ -474,13 +526,30 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
                             if (pinging && measuring == id) CircularProgressIndicator(Modifier.size(18.dp), color = C.on, strokeWidth = 2.dp)
                             else Icon(Icons.Default.Speed, tr("Проверить задержку"), tint = C.text2)
                         }
+                        GroupActions(id, layout, subs, servers.filter { (it.subId ?: "manual") == id && Repo.serverKey(it) in hidden })
                         if (subscription != null) {
                             IconButton(onClick = { info = id }) { Icon(Icons.Default.Info, tr("Информация о подписке"), tint = C.text2) }
                         }
                     }
                 }
                 if (subscription?.collapsed == true) continue
-                for (c in Repo.countries(list)) {
+                if (flat) {
+                    items(list, key = { "flat-$id-" + it.id }) { server ->
+                        ListRow(selected = selection.kind == "server" && selection.value == server.id, onClick = { onPick(Selection("server", server.id)) }) {
+                            Text(server.cleanName, color = Color.White, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            PingText(pings[server.id]); StarButton("s:${server.id}"); ServerActions(server)
+                        }
+                    }
+                    continue
+                }
+                val countries = Repo.countries(list)
+                val ordered = when (sort) {
+                    "count" -> countries.sortedByDescending { it.servers.size }
+                    "ping" -> countries.sortedBy { country -> country.servers.mapNotNull { pings[it.id]?.takeIf { ms -> ms > 0 } }.minOrNull() ?: Int.MAX_VALUE }
+                    "provider" -> countries.sortedBy { country -> group.indexOfFirst { (it.countryCode ?: "??") == country.code } }
+                    else -> countries
+                }
+                for (c in ordered) {
                     val key = id + "|" + c.code
                     val open = key in expanded
                     item(key = key) {
@@ -496,7 +565,7 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
                             }
                         }
                     }
-                    if (open) items(c.servers, key = { key + it.id }) { s ->
+                    if (open) items(list.filter { (it.countryCode ?: "??") == c.code }, key = { key + it.id }) { s ->
                         ListRow(selected = selection.kind == "server" && selection.value == s.id, indent = true,
                             onClick = { onPick(Selection("server", s.id)) }) {
                             Column(Modifier.weight(1f)) {
@@ -504,10 +573,13 @@ fun ServersSheet(onPick: (Selection) -> Unit) {
                                 Text("${s.proto} · ${s.transport}" + if (activeServer?.id == s.id) tr(" · сейчас") else "", color = C.text3, fontSize = 12.sp)
                             }
                             PingText(pings[s.id])
-                            StarButton("s:${s.id}")
+                            StarButton("s:${s.id}"); ServerActions(s)
                         }
                     }
                 }
+            }
+            if (unavailable.isNotEmpty()) item {
+                TextButton(onClick = { confirmPrune = true }) { Text("Убрать нерабочие серверы") }
             }
             if (usable.isEmpty()) item {
                 Text(tr("Серверов пока нет — нажмите «Добавить» и вставьте ссылку подписки."), color = C.text2, fontSize = 14.sp,

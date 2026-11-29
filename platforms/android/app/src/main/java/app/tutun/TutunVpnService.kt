@@ -224,13 +224,16 @@ class TutunVpnService : VpnService() {
         val plan = session ?: return false
         if (!gate.accepts(ticket) || destroyed) return false
         val s = plan.settings
-        val cfg = ConfigBuilder.build(plan.servers, current, s, plan.profile, chain = plan.chain)
+        val provider = Repo.subs.value.firstOrNull { it.id == plan.servers[current].subId }
+        val providerDns = ProviderDns.from(provider)
+        val cfg = ConfigBuilder.build(plan.servers, current, s.withProviderNetwork(provider), plan.profile, chain = plan.chain, providerDns = providerDns)
         val rules = applicationRules(s)
-        startHelper(plan.servers, s, ticket)
+        startHelper(plan.servers, s, ticket, providerDns)
         if (!gate.accepts(ticket) || destroyed) return false
         val builder = Builder().setSession("Tutun").setMtu(1500)
-            .addAddress("10.10.14.1", 30).addRoute("0.0.0.0", 0).addDnsServer("1.1.1.1")
+            .addAddress("10.10.14.1", 30).addDnsServer("1.1.1.1")
             .setConfigureIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+        IPv4Routes.included(s.bypassIPs).forEach { (address, bits) -> builder.addRoute(address, bits) }
         // No IPv6 address, route, DNS or allowFamily(AF_INET6): Android blocks IPv6 for this IPv4 VPN.
         if (rules.allowed != null) rules.allowed.forEach { builder.addAllowedApplication(it) }
         else rules.excluded.forEach { builder.addDisallowedApplication(it) }
@@ -249,7 +252,14 @@ class TutunVpnService : VpnService() {
                 override fun onEmitStatus(code: Long, msg: String?): Long = 0 // Never copy native config/credentials into logcat.
             })
             core = controller
-            controller.startLoop(cfg, next.fd)
+            ConnectionMonitor.current?.stop()
+            ConnectionMonitor.current = null
+            val monitor = if (s.monitorConnections) ConnectionMonitor(next, getSystemService(ConnectivityManager::class.java),
+                { uid -> packageManager.getPackagesForUid(uid)?.firstOrNull() ?: uid.toString() },
+                { main.post { if (gate.accepts(ticket)) scheduleRecovery("Монитор соединений остановился", ticket) } }) else null
+            ConnectionMonitor.current = monitor
+            monitor?.start()
+            controller.startLoop(cfg, monitor?.coreFd ?: next.fd)
         } catch (e: Exception) {
             fail(ticket, "Ядро не смогло запуститься. Проверьте сервер и настройки.")
             return false
@@ -262,10 +272,10 @@ class TutunVpnService : VpnService() {
     }
 
     /** Вспомогательный sing-box для TUIC/Hysteria2: перезапускается вместе с ядром, чтобы взять свежий DNS сети. */
-    private fun startHelper(servers: List<Server>, s: Settings, ticket: Long) {
+    private fun startHelper(servers: List<Server>, s: Settings, ticket: Long, providerDns: ProviderDns?) {
         stopHelper()
         val dns = SingBoxHelper.dnsServer(cm, underlying, s.directDNS)
-        val cfg = SingBoxHelper.config(servers, SingBoxHelper.BASE_PORT, dns) ?: return
+        val cfg = SingBoxHelper.config(servers, SingBoxHelper.BASE_PORT, dns, providerDns) ?: return
         val running = SingBoxHelper.start(cfg, SingBoxHelper.BASE_PORT, servers.count { it.usesSingBox }, "vpn")
         helper = running
         Thread({
@@ -375,6 +385,7 @@ class TutunVpnService : VpnService() {
     private fun closeCore() {
         runCatching { core?.stopLoop() }; core = null
         runCatching { stopHelper() }
+        ConnectionMonitor.current?.stop(); ConnectionMonitor.current = null
         runCatching { pfd?.close() }; pfd = null
         Repo.save()
         VpnState.server.value = null; VpnState.since.value = null; VpnState.latencyMs.value = null

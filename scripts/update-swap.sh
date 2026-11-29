@@ -21,10 +21,14 @@ trap '"$OPEN" "$DEST"; /bin/rm -rf "$WORK"' EXIT
 if /bin/kill -0 "$PID" 2>/dev/null; then exit 1; fi
 
 [ ! -e "$STAGED" ] && [ ! -e "$BACKUP" ] || exit 1
+echo 1 > "$WORK/install-stage"
 /usr/bin/ditto "$NEW" "$STAGED" || { /bin/rm -rf "$STAGED"; exit 1; }
+echo 2 > "$WORK/install-stage"
 /usr/bin/codesign --verify --deep --strict "$STAGED" 2>/dev/null || { /bin/rm -rf "$STAGED"; exit 1; }
+echo 3 > "$WORK/install-stage"
 /bin/mv "$DEST" "$BACKUP" || { /bin/rm -rf "$STAGED"; exit 1; }
 if /bin/mv "$STAGED" "$DEST"; then
+  echo 4 > "$WORK/install-stage"
   /bin/rm -rf "$BACKUP"
 else
   /bin/mv "$BACKUP" "$DEST" || exit 1

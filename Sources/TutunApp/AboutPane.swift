@@ -89,7 +89,7 @@ struct AboutPane: View {
         }
         .formStyle(.grouped)
         // Открыли раздел сразу после запуска, пока плановая проверка не прошла, — узнать состояние тихо, без уведомления.
-        .task { if up.state == .idle { await up.check(userInitiated: false, notify: false) } }
+        .onAppear { if up.state == .idle { Task { await up.check(userInitiated: false, notify: false) } } }
     }
 
     /// Напоминание при каждом обновлении: VPN держит служба, он не прерывается.
@@ -116,7 +116,15 @@ struct AboutPane: View {
                 Label(tr("Доступна версия \(r.version)"), systemImage: "arrow.down.circle.fill").foregroundStyle(Palette.on)
             }
         case .installing:
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text(tr("Загружаю и устанавливаю…")) }
+            Text(tr("Загрузка"))
+            if let fraction = up.downloaded {
+                ProgressView(value: fraction)
+                Text(fraction, format: .percent.precision(.fractionLength(0))).font(.caption)
+            } else { ProgressView().progressViewStyle(.linear) }
+            if up.preparing {
+                Text(tr("Устанавливаю…"))
+                ProgressView().progressViewStyle(.linear)
+            }
             vpnStaysOn
         case .failed(let msg):
             Label(msg, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Palette.busy)

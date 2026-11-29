@@ -34,7 +34,7 @@ object SingBoxHelper {
     val supported: Boolean get() = binary != null
 
     /** Конфиг: socks-вход h{k} на base+k → сервер o{k}. null, если серверов sing-box нет. */
-    fun config(servers: List<Server>, basePort: Int, dnsServer: String): String? {
+    fun config(servers: List<Server>, basePort: Int, dnsServer: String, providerDns: ProviderDns? = null): String? {
         val hs = servers.filter { it.usesSingBox }
         if (hs.isEmpty()) return null
         require(hs.size <= MAX_SERVERS) { "Слишком много серверов TUIC/Hysteria2" }
@@ -47,10 +47,15 @@ object SingBoxHelper {
             rules.put(JSONObject().put("inbound", JSONArray().put("h$k")).put("outbound", "o$k"))
         }
         outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+        val resolver = if (providerDns == null) JSONObject().put("type", "udp").put("server", dnsServer)
+            else JSONObject().put("type","https").put("server",providerDns.ip)
+                .put("server_port",providerDns.url.port.takeIf { it > 0 } ?: 443)
+                .put("path",providerDns.url.rawPath.orEmpty().ifEmpty { "/dns-query" } + (providerDns.url.rawQuery?.let { "?$it" } ?: ""))
+                .put("tls",JSONObject().put("enabled",true).put("server_name",providerDns.url.host))
         return JSONObject()
             .put("log", JSONObject().put("level", "warn"))
             // Системного resolv.conf на Android нет — адреса серверов разрешаем DNS текущей сети.
-            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject().put("type", "udp").put("tag", "net").put("server", dnsServer))))
+            .put("dns", JSONObject().put("servers", JSONArray().put(resolver.put("tag","net"))))
             .put("inbounds", inbounds)
             .put("outbounds", outbounds)
             .put("route", JSONObject().put("rules", rules).put("final", "direct").put("default_domain_resolver", "net"))
@@ -139,6 +144,6 @@ object SingBoxHelper {
     }
 
     private fun listening(port: Int) = runCatching {
-        Socket().use { it.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 200) }; true
+        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 200) }; true
     }.getOrDefault(false)
 }

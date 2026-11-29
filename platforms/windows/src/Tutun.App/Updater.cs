@@ -102,7 +102,7 @@ public static class Updater
     }
 
     /// Скачать, проверить и передать замену отдельному процессу. Возвращает текст ошибки или null (приложение закроется).
-    public static async Task<string?> InstallAsync(UpdateInfo u, IProgress<string> progress)
+    public static async Task<string?> InstallAsync(UpdateInfo u, IProgress<(string Stage, int? Percent)> progress)
     {
         // Решение пользователя (08.11.2026, все платформы): обновляться и без сертификата.
         // Установленная сборка подписана — новая обязана быть того же издателя. Без подписи защищают
@@ -113,20 +113,43 @@ public static class Updater
         try
         {
             using var http = Http(TimeSpan.FromMinutes(10));
-            progress.Report("Загружаю…");
+            progress.Report(("Загружаю…", null));
             var zipPath = Path.Combine(dir, ZipName);
-            var archive = await http.GetByteArrayAsync(u.ZipUrl);
+            using (var response = await http.GetAsync(u.ZipUrl, HttpCompletionOption.ResponseHeadersRead))
+            {
+                response.EnsureSuccessStatusCode();
+                var length = response.Content.Headers.ContentLength;
+                await using var input = await response.Content.ReadAsStreamAsync();
+                await using var output = File.Create(zipPath);
+                var buffer = new byte[131072];
+                long received = 0;
+                int previous = -1;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+                int count;
+                while ((count = await input.ReadAsync(buffer, timeout.Token)) > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, count), timeout.Token);
+                    received += count;
+                    if (length is > 0 && (int)Math.Min(100, received * 100 / length.Value) is var percent && percent != previous)
+                    {
+                        previous = percent;
+                        progress.Report(("Загружаю…", percent));
+                    }
+                }
+            }
+            progress.Report(("Проверяю…", 100));
+            var archive = await File.ReadAllBytesAsync(zipPath);
             VerifyReleaseSignature(archive, await http.GetStringAsync(u.SignatureUrl));
-            await File.WriteAllBytesAsync(zipPath, archive);
+
             var expected = (await http.GetStringAsync(u.ShaUrl)).Trim().Split(' ', '\t', '\n')[0].ToLowerInvariant();
             await using (var fs = File.OpenRead(zipPath))
             {
                 var actual = Convert.ToHexStringLower(await SHA256.HashDataAsync(fs));
                 if (actual != expected) return "Контрольная сумма архива не совпала — установка отменена.";
             }
-            progress.Report("Проверяю…");
+            progress.Report(("Проверяю…", 100));
             var staged = Path.Combine(dir, "Tutun");
-            ZipFile.ExtractToDirectory(zipPath, staged);
+            await Task.Run(() => ZipFile.ExtractToDirectory(zipPath, staged));
             // Архив может содержать папку Tutun внутри.
             if (!File.Exists(Path.Combine(staged, "Tutun.exe")) && Directory.GetDirectories(staged).FirstOrDefault(d => File.Exists(Path.Combine(d, "Tutun.exe"))) is { } inner)
                 staged = inner;
@@ -146,7 +169,7 @@ public static class Updater
                     if (s == null || s.Thumbprint != mine.Thumbprint) return "Подпись новой версии не совпадает с текущей — установка отменена.";
                 }
             }
-            progress.Report("Устанавливаю…");
+            progress.Report(("Устанавливаю…", 100));
             // Замену делает новая версия отдельным процессом с правами администратора после выхода этого окна.
             var psi = new ProcessStartInfo(exe)
             {
@@ -163,14 +186,16 @@ public static class Updater
     /// Выполняется новой версией с правами администратора: ждёт выхода старого окна, заменяет файлы,
     /// при ошибке возвращает старые, запускает окно от имени пользователя. Службу не трогает:
     /// её файлы, занятые работающей службой, переименовываются, а сама служба обновляется кнопкой «Обновить службу».
-    public static int Apply(string staged, string target, int oldPid)
+    public static int Apply(string staged, string target, int oldPid, IProgress<int>? progress = null)
     {
         try { Process.GetProcessById(oldPid).WaitForExit(30000); } catch { }
         var moved = new List<(string from, string to)>();
         var created = new List<string>();
         try
         {
-            foreach (var src in Directory.GetFiles(staged, "*", SearchOption.AllDirectories))
+            var files = Directory.GetFiles(staged, "*", SearchOption.AllDirectories);
+            int completed = 0;
+            foreach (var src in files)
             {
                 var rel = Path.GetRelativePath(staged, src);
                 // Папку службы обновляет только кнопка «Обновить службу».
@@ -188,6 +213,7 @@ public static class Updater
                 }
                 else created.Add(dst);
                 File.Copy(src, dst);
+                progress?.Report(++completed * 100 / files.Length);
             }
         }
         catch

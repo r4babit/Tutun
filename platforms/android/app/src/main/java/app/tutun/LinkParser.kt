@@ -9,7 +9,7 @@ import java.security.MessageDigest
 
 class LinkException(message: String) : Exception(message)
 
-data class ParsedBatch(val servers: List<Server>, val errors: List<String>, val profiles: List<RoutingProfile> = emptyList())
+data class ParsedBatch(val servers: List<Server>, val errors: List<String>, val profiles: List<RoutingProfile> = emptyList(), val routingURLs: List<String> = emptyList())
 
 /**
  * Разбор ссылок vless / trojan / vmess / ss / hysteria2 / wireguard / socks в outbound xray.
@@ -34,7 +34,7 @@ object LinkParser {
             "awg", "amneziawg" -> throw LinkException("AmneziaWG не поддерживается")
             else -> throw LinkException("не поддерживается: $scheme")
         }
-        return s.copy(id = stableID(link), subId = subId)
+        return s.copy(id = stableID(link), subId = subId, sourceLink = link)
     }
 
     /** Тело подписки: base64-список или ссылки построчно. */
@@ -47,9 +47,11 @@ object LinkParser {
         val servers = mutableListOf<Server>()
         val errors = mutableListOf<String>()
         val profiles = mutableListOf<RoutingProfile>()
+        val routingURLs = mutableListOf<String>()
         for (line in text.lines()) {
             val l = line.trim()
             if (l.isEmpty() || l.startsWith("#") || l.startsWith("//")) continue
+            routingPayload(l)?.takeIf { it.startsWith("https://", ignoreCase = true) }?.let { routingURLs.add(it) }
             val profile = parseRoutingLink(l)
             if (profile != null) { profiles.add(profile.copy(subId = subId)); continue }
             if (l.startsWith("happ://") || l.startsWith("tutun://")) continue
@@ -60,19 +62,20 @@ object LinkParser {
                 errors.add("$name: ${e.message}")
             }
         }
-        return ParsedBatch(servers, errors, profiles)
+        return ParsedBatch(servers, errors, profiles, routingURLs)
     }
 
     // MARK: профили маршрутов (формат Happ)
 
-    fun parseRoutingLink(link: String): RoutingProfile? {
-        val lower = link.lowercase()
-        for (prefix in listOf("happ://routing/add/", "happ://routing/onadd/", "tutun://routing/add/", "tutun://routing/")) {
-            if (!lower.startsWith(prefix)) continue
-            val payload = link.substring(prefix.length)
-            return parseRoutingJSON(base64Decode(payload) ?: pct(payload))
-        }
-        return null
+    private fun routingPayload(link: String): String? {
+        val prefix = listOf("happ://routing/add/", "happ://routing/onadd/", "tutun://routing/add/", "tutun://routing/")
+            .firstOrNull { link.startsWith(it, ignoreCase = true) } ?: return null
+        return link.substring(prefix.length)
+    }
+
+    fun parseRoutingLink(link: String): RoutingProfile? = routingPayload(link)?.let { payload ->
+        if (payload.startsWith("https://", ignoreCase = true)) null
+        else parseRoutingJSON(base64Decode(payload) ?: pct(payload))
     }
 
     fun parseRoutingJSON(text: String): RoutingProfile? {
@@ -102,6 +105,14 @@ object LinkParser {
         val servers = mutableListOf<Server>()
         val errors = mutableListOf<String>()
         configs.forEachIndexed { i, cfg ->
+            if (cfg.optString("type") in setOf("tuic","hysteria2")) {
+                val raw = cfg.toString()
+                val host = cfg.optString("server")
+                val s = Server(stableID(raw), cfg.optString("tag", host), cfg.getString("type"), host, cfg.optInt("server_port"), "quic",
+                    raw, subId, Server.ENGINE_SINGBOX)
+                runCatching { ConnectionValidation.server(s) }.onSuccess { servers.add(s) }.onFailure { errors.add("Некорректный сервер") }
+                return@forEachIndexed
+            }
             val outs = cfg.optJSONArray("outbounds")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } } ?: emptyList()
             val cand = outs.filter { it.optString("protocol") !in skip }
             val ob = cand.firstOrNull { it.optString("tag") == "proxy" } ?: cand.firstOrNull()

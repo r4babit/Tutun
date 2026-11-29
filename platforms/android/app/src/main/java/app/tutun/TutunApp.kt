@@ -18,6 +18,7 @@ class TutunApp : Application() {
         copyGeo()
         GeoUpdates.prepareCore(this)
         SingBoxHelper.init(this)
+        if (java.io.File("/proc/self/cmdline").inputStream().buffered().use { it.readBytes().decodeToString().trimEnd('\u0000') }.endsWith(":speed")) return
         Repo.init(this)
         L10n.init(this, Repo.appliedSettings.value.language)
         // Opening a tile, receiving BOOT_COMPLETED or running device tests must not

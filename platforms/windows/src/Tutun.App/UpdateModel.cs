@@ -8,6 +8,7 @@ public sealed class UpdateModel
     public UpdateInfo? Available { get; private set; }
     public bool Checking { get; private set; }
     public string? Installing { get; private set; }   // этап установки
+    public int? DownloadPercent { get; private set; }
     public string? Error { get; private set; }
     public bool CheckedOnce { get; private set; }
     public event Action? Changed;
@@ -59,9 +60,10 @@ public sealed class UpdateModel
     public async Task Install()
     {
         if (Available is not { } u || Installing != null) return;
-        Installing = "";
+        Installing = "Загружаю…";
+        DownloadPercent = null;
         Error = null; Changed?.Invoke();
-        var err = await Updater.InstallAsync(u, new Progress<string>(s => { Installing = s; Changed?.Invoke(); }));
+        var err = await Updater.InstallAsync(u, new Progress<(string Stage, int? Percent)>(s => { Installing = s.Stage; DownloadPercent = s.Percent; Changed?.Invoke(); }));
         Installing = null;
         if (err != null) { Error = err; Changed?.Invoke(); return; }
         ((App)System.Windows.Application.Current).Quit();

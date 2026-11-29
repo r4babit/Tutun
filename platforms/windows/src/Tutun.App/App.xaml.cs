@@ -13,6 +13,22 @@ public partial class App : Application
     WinForms.NotifyIcon? tray;
     MainWindow? window;
     TrayPanel? trayPanel;
+    async Task ApplyWithProgress(string staged, string target, int pid)
+    {
+        var bar = new System.Windows.Controls.ProgressBar { Height = 8, Maximum = 100, IsIndeterminate = true };
+        var stack = new System.Windows.Controls.StackPanel { Margin = new Thickness(18) };
+        stack.Children.Add(new System.Windows.Controls.TextBlock { Text = L.T("Устанавливаю…"), Margin = new Thickness(0,0,0,12) });
+        stack.Children.Add(bar);
+        var dialog = new Window { Title = "Tutun", Content = stack, Width = 380, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterScreen };
+        var finished = false;
+        dialog.Closing += (_, e) => e.Cancel = !finished;
+        dialog.Show();
+        var progress = new Progress<int>(value => { bar.IsIndeterminate = false; bar.Value = value; });
+        var code = 1;
+        try { code = await Task.Run(() => Updater.Apply(staged,target,pid,progress)); }
+        finally { finished = true; Shutdown(code); }
+    }
     static string ActivationPipe => "tutun.app." + WindowsIdentity.GetCurrent().User!.Value;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -21,7 +37,7 @@ public partial class App : Application
         var args = e.Args;
         if (args.Length == 4 && args[0] == "--apply-update")
         {
-            Shutdown(Updater.Apply(args[1], args[2], int.TryParse(args[3], out var pid) ? pid : 0));
+            _ = ApplyWithProgress(args[1], args[2], int.TryParse(args[3], out var pid) ? pid : 0);
             return;
         }
         if (args.Length > 0 && args[0] is "--install-service" or "--uninstall-service")

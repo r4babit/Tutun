@@ -10,8 +10,14 @@ object ConnectionValidation {
     fun settings(s: Settings, p: RoutingProfile? = null) {
         val url = runCatching { URI(s.testURL) }.getOrNull()
         require(url?.scheme in listOf("http", "https") && !url?.host.isNullOrEmpty() && s.probeIntervalSec in 10..300 && s.failLimit in 1..10 && s.testTimeoutSec in 2..30) { "Недопустимые параметры подключения" }
-        val rules = s.directSites + s.proxySites + s.blockSites + (p?.directSites ?: emptyList()) + (p?.proxySites ?: emptyList()) + (p?.blockSites ?: emptyList()) + (p?.directIPs ?: emptyList()) + (p?.proxyIPs ?: emptyList()) + (p?.blockIPs ?: emptyList())
+        val rules = s.directIPs + s.proxyIPs + s.blockIPs + s.directSites + s.proxySites + s.blockSites + (p?.directSites ?: emptyList()) + (p?.proxySites ?: emptyList()) + (p?.blockSites ?: emptyList()) + (p?.directIPs ?: emptyList()) + (p?.proxyIPs ?: emptyList()) + (p?.blockIPs ?: emptyList())
         require(rules.none { it.trim().startsWith("ext:", true) }) { "Внешние файлы правил недопустимы в конфиге службы" }
+        if (s.bypassIPs.isNotEmpty()) IPv4Routes.included(s.bypassIPs)
+        if (s.lanEnabled) {
+            require(AddressPolicy.isIpLiteral(s.lanAddress) && AddressPolicy.isPrivate(s.lanAddress) && !s.lanAddress.startsWith("127.")) { "Выберите локальный IP телефона" }
+            require(s.lanUser.isNotBlank() && s.lanPassword.isNotBlank()) { "Для раздачи нужны логин и пароль" }
+            require(s.lanSocks != s.lanHttp && listOf(s.lanSocks, s.lanHttp).all { it in 1024..65535 && it != ConfigBuilder.SOCKS_PORT }) { "Выберите разные свободные порты" }
+        }
         require(s.directCountry in DirectCountry.codes) { "Неизвестная страна для правил «напрямую»" }
     }
     private val singBoxTypes = setOf("tuic", "hysteria2")

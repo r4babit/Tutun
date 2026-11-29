@@ -13,6 +13,24 @@ public sealed class SettingsPanel
     enum Section { General, Routes, Network, More, About }
 
     readonly MainWindow owner;
+    ProgressBar? downloadBar;
+    TextBlock? downloadLabel;
+    string? drawnUpdateStage;
+    void RefreshUpdate()
+    {
+        if (section != Section.About || !View.IsVisible) return;
+        var model = UpdateModel.Shared;
+        if (model.Installing != null && model.Installing == drawnUpdateStage && downloadBar != null && downloadLabel != null)
+        {
+            downloadBar.IsIndeterminate = !model.DownloadPercent.HasValue;
+            downloadBar.Value = model.DownloadPercent ?? 0;
+            downloadLabel.Text = L.T("Загрузка") + (model.DownloadPercent is int percent ? $" · {percent}%" : "");
+            return;
+        }
+        var offset = scroll.VerticalOffset;
+        Rebuild();
+        scroll.ScrollToVerticalOffset(offset);
+    }
     readonly AppModel m = AppModel.Shared;
     StackPanel content = new();
     readonly TextBlock heading = T("", 15, FontWeights.SemiBold);
@@ -43,7 +61,7 @@ public sealed class SettingsPanel
         Grid.SetRow(applyBar, 2); g.Children.Add(applyBar);
         var tabs = Tabs(); Grid.SetRow(tabs, 3); g.Children.Add(tabs);
         View = g;
-        UpdateModel.Shared.Changed += () => { if (section == Section.About && View.IsVisible) Rebuild(); };
+        UpdateModel.Shared.Changed += RefreshUpdate;
         m.Changed += RefreshGeoProgress;
         m.Changed += RefreshService;
     }
@@ -509,8 +527,21 @@ public sealed class SettingsPanel
         sections.Children.Add(Card(head, 9, new Thickness(14,12,14,12)));
 
         Head("Обновления");
+        drawnUpdateStage = u.Installing;
         content.Children.Add(T(u.StatusText, 14, FontWeights.SemiBold, u.Error != null ? "Bad" : (u.Available != null || u.CheckedOnce ? "On" : "Text"), wrap: true));
-        if (u.Available is { } a)
+        if (u.Installing != null)
+        {
+            downloadLabel = T(L.T("Загрузка") + (u.DownloadPercent is int n ? $" · {n}%" : ""), 13);
+            content.Children.Add(downloadLabel);
+            downloadBar = new ProgressBar { Height = 5, Maximum = 100, Value = u.DownloadPercent ?? 0, IsIndeterminate = u.DownloadPercent == null };
+            content.Children.Add(downloadBar);
+            if (u.Installing != "Загружаю…")
+            {
+                content.Children.Add(T(L.T(u.Installing), 13));
+                content.Children.Add(new ProgressBar { Height = 5, IsIndeterminate = true });
+            }
+        }
+        else if (u.Available is { } a)
         {
             if (a.Notes.Trim().Length > 0)
             {

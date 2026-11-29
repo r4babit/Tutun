@@ -17,6 +17,7 @@ let package = Package(
         .executableTarget(name: "tutund", dependencies: ["TutunCore", "TutunSystem"]),
         // Сброс прав перед запуском ядер с конфигами от провайдера (xray, вспомогательный sing-box).
         .executableTarget(name: "tutun-drop"),
+        .executableTarget(name: "tutun-update"),
         .executableTarget(name: "TutunApp", dependencies: ["TutunCore"]),
         .testTarget(name: "TutunAppTests", dependencies: ["TutunApp", "TutunCore"]),
         .testTarget(name: "TutunCoreTests", dependencies: ["TutunCore", "TutunShared"]),

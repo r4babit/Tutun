@@ -200,7 +200,13 @@ public sealed class MainWindow : Window
         }
         // Предупреждения
         if (m.ConflictList.Count > 0) top.Children.Add(WithMargin(Banner(L.F("Работает другой VPN: %@. Выключите его.", string.Join(", ", m.ConflictList))), 0, 0, 0, 14));
-        if (UpdateModel.Shared.Available is { } upd)
+        if (UpdateModel.Shared.Installing is { } stage)
+        {
+            var percent = UpdateModel.Shared.DownloadPercent;
+            top.Children.Add(T(L.T(stage) + (stage == "Загружаю…" && percent.HasValue ? $" · {percent}%" : ""), 13));
+            top.Children.Add(new ProgressBar { Height = 4, Maximum = 100, Value = percent ?? 0, IsIndeterminate = !percent.HasValue || stage != "Загружаю…" });
+        }
+        else if (UpdateModel.Shared.Available is { } upd)
         {
             var banner = Banner(L.F("Доступна версия %@", upd.Version) + ". " + L.T(Updater.VpnStaysNote) + " " + L.T("Установить — «Настройки → О Tutun»."), "On");
             banner.Cursor = Cursors.Hand;

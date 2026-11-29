@@ -8,7 +8,7 @@ APP=build/Tutun.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Tutun" "$APP/Contents/MacOS/Tutun"
-cp "$BIN/tutund" "$BIN/tutun-drop" vendor/bin/xray vendor/bin/sing-box \
+cp "$BIN/tutun-update" "$BIN/tutund" "$BIN/tutun-drop" vendor/bin/xray vendor/bin/sing-box \
    scripts/install.sh scripts/uninstall.sh scripts/update-swap.sh assets/AppIcon.icns "$APP/Contents/Resources/"
 # Гео-базы — с исходной датой (-p): install.sh ставит их, только если они новее баз, которые служба уже обновила.
 # Без -p у копии была дата сборки, и каждое «Обновить службу» откатывало скачанные базы к вшитым.
@@ -52,7 +52,7 @@ cp licenses/* "$APP/Contents/Resources/Licenses/"
 SIGN_IDENTITY="${TUTUN_MAC_SIGN_IDENTITY:--}"
 SIGN_OPTIONS=(--force)
 if [ "$SIGN_IDENTITY" != "-" ]; then SIGN_OPTIONS=(--force --options runtime --timestamp); fi
-for f in tutund tutun-drop xray sing-box; do codesign "${SIGN_OPTIONS[@]}" -s "$SIGN_IDENTITY" "$APP/Contents/Resources/$f"; done
+for f in tutun-update tutund tutun-drop xray sing-box; do codesign "${SIGN_OPTIONS[@]}" -s "$SIGN_IDENTITY" "$APP/Contents/Resources/$f"; done
 codesign "${SIGN_OPTIONS[@]}" -s "$SIGN_IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
 echo "Собрано: $APP"

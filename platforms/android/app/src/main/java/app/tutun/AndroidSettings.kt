@@ -26,11 +26,14 @@ fun SettingsSheet(act: MainActivity) {
     var tab by remember { mutableStateOf(0) }
     var apps by remember { mutableStateOf(false) }
     var sites by remember { mutableStateOf(false) }
+    var connections by remember { mutableStateOf(false) }
+    if (connections) ConnectionsDialog { connections = false }
     var hwid by remember { mutableStateOf(false) }
     if (apps) AppsDialog { apps = false }
     if (sites) SitesDialog { sites = false }
     if (hwid) HardwareIdConsentDialog { Repo.chooseHWID(it); hwid = false }
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
+        if (tab != 4) DownloadStrip()
         SheetTitle(tr("Настройки"))
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
             when (tab) {
@@ -76,6 +79,7 @@ fun SettingsSheet(act: MainActivity) {
                         NavRow(tr("Свои сайты"), "") { sites = true }
                     } }
                     item { Hint(tr("Банки, госуслуги и местные сервисы выбранной страны идут без VPN. Россия, Китай, Иран — готовые списки сайтов и IP-адреса страны; Мьянма — банки и доменная зона; Турция, ОАЭ — только доменная зона (.tr, .ae).")) }
+                    item { IpRulesCard(s) }
                     item { Section(tr("Приложения")) }
                     item { Card {
                         ChoiceRow(tr("Через VPN идут"), s.appsMode, listOf("off", "exclude", "include"), {
@@ -91,6 +95,11 @@ fun SettingsSheet(act: MainActivity) {
                         NumberChoiceRow(tr("Проверять связь каждые"), s.probeIntervalSec, listOf(10, 20, 30, 60, 120, 300), 10..300, { tr("%@ с", it) }) { v -> Repo.updateSettings { it.copy(probeIntervalSec = v) } }
                         Divider()
                         NumberChoiceRow(tr("Сервер не отвечает после"), s.failLimit, listOf(1, 2, 3, 4, 5), 1..10, { tr("%@ неудач", it) }) { v -> Repo.updateSettings { it.copy(failLimit = v) } }
+                    } }
+                    item { NetworkOptions(s) }
+                    item { Card {
+                        SwitchRow(tr("Проверять при запуске"),s.pingOnLaunch){ v -> Repo.updateSettings { it.copy(pingOnLaunch=v) } }
+                        SwitchRow(tr("Проверять после обновления подписки"),s.pingAfterUpdate){ v -> Repo.updateSettings { it.copy(pingAfterUpdate=v) } }
                     } }
                     item { Section(tr("Цепочка серверов")) }
                     item { Card {
@@ -109,6 +118,7 @@ fun SettingsSheet(act: MainActivity) {
                         SwitchRow(tr("Фрагментация"), s.fragment) { v -> Repo.updateSettings { it.copy(fragment = v) } }
                         Divider()
                         SwitchRow("Mux", s.mux) { v -> Repo.updateSettings { it.copy(mux = v) } }
+                        if (s.mux) NumberChoiceRow(tr("Потоков"), s.muxConcurrency, listOf(1,2,4,8,16,32,64,128), 1..128, Int::toString) { v -> Repo.updateSettings { it.copy(muxConcurrency = v) } }
                     } }
                     item { Card { NavRow(tr("Постоянный VPN и блокировка без VPN"), "Android") { ctx.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) } } }
                     item { Hint(tr("В системных настройках выберите Tutun, включите «Постоянный VPN» и при необходимости «Блокировать соединения без VPN». Автозапуск Tutun сам по себе не блокирует утечки. В этой версии IPv6 блокируется Android; подключение работает по IPv4.")) }
@@ -123,6 +133,15 @@ fun SettingsSheet(act: MainActivity) {
                         SwitchRow(tr("Разрешить подписки по http"), s.allowHttpSubscriptions) { v -> Repo.updateSettings { it.copy(allowHttpSubscriptions = v) } }
                     } }
                     item { Hint(tr("Небезопасно: по http ключи серверов видны провайдеру и любому в сети, список могут подменить. Включайте только для своей панели без https. ID устройства по http не отправляется.")) }
+                    item { Card {
+                        NumberChoiceRow(tr("Ждать ответа до"), s.subTimeout, listOf(5,10,20,30,60,120), 5..120, { "$it с" }) { v -> Repo.updateSettings { it.copy(subTimeout = v) } }
+                        SwitchRow(tr("Пропускать одинаковые серверы"), s.deduplicate) { v -> Repo.updateSettings { it.copy(deduplicate = v) } }
+                        NumberChoiceRow(tr("Предупреждать об окончании за"), s.expiryWarnDays, listOf(0,1,3,5,7,14,30), 0..30, { "$it дн." }) { v -> Repo.updateSettings { it.copy(expiryWarnDays = v) } }
+                    } }
+                    item { Card {
+                        SwitchRow(tr("Соединения"), s.monitorConnections) { v -> Repo.updateSettings { it.copy(monitorConnections = v) } }
+                        NavRow(tr("Соединения"), "") { connections = true }
+                    } }
                     item { Section(tr("Статистика")) }
                     item { StatsCard() }
                     item { Section(tr("Журнал")) }
@@ -138,6 +157,8 @@ fun SettingsSheet(act: MainActivity) {
                     } } }
                     item { Section(tr("Обновления")) }
                     item { Card { ReleaseCard(act) } }
+                    item { DiagnosticExport() }
+                    item { BackupButtons() }
                 }
             }
         }
@@ -156,7 +177,7 @@ fun SettingsSheet(act: MainActivity) {
 }
 
 @Composable
-private fun SettingField(title: String, value: String, change: (String) -> Unit) {
+internal fun SettingField(title: String, value: String, change: (String) -> Unit) {
     OutlinedTextField(value, change, label = { Text(title) }, colors = fieldColors(), singleLine = true,
         modifier = Modifier.fillMaxWidth().padding(12.dp))
 }

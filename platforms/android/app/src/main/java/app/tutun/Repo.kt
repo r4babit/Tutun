@@ -44,6 +44,45 @@ object Repo {
     /** Настройки поменяли при включённом VPN — нужно переподключить, чтобы они вступили в силу. */
     val needsApply = MutableStateFlow(false)
 
+    val layouts = MutableStateFlow(emptyMap<String,String>())
+    val hidden = MutableStateFlow(emptySet<String>())
+    private var edits = emptyMap<String,Server>()
+    fun serverKey(s: Server) = (s.subId ?: "manual") + ":" + s.id
+    fun setLayout(id: String, layout: String) { layouts.value += id to layout; save() }
+    fun moveSubscription(id: String, offset: Int) {
+        val list = subs.value.toMutableList()
+        val index = list.indexOfFirst { it.id == id }
+        if (index < 0 || index + offset !in list.indices) return
+        list.add(index + offset, list.removeAt(index))
+        subs.value = list; save()
+    }
+    fun showServer(s: Server, visible: Boolean) {
+        hidden.value = if (visible) hidden.value - serverKey(s) else hidden.value + serverKey(s)
+        connectionChanged(); save()
+    }
+    fun editServer(original: Server, value: Server) {
+        val replacement = value.copy(id = original.id, subId = original.subId)
+        ConnectionValidation.server(replacement)
+        edits += serverKey(original) to replacement
+        servers.value = servers.value.map { if (serverKey(it) == serverKey(original)) replacement else it }
+        connectionChanged(); save()
+    }
+    fun deleteServer(s: Server) {
+        servers.value = servers.value.filterNot { serverKey(it) == serverKey(s) }
+        edits -= serverKey(s)
+        hidden.value -= serverKey(s)
+        connectionChanged(); save()
+    }
+    fun removeUnreachable() {
+        val dead = servers.value.filter { (pings.value[it.id] ?: 0) < 0 }
+        val deadKeys = dead.map(::serverKey).toSet()
+        // Keep subscription exclusions across refreshes, as on macOS.
+        hidden.value += dead.filter { it.subId != null }.map(::serverKey)
+        servers.value = servers.value.filterNot { it.subId == null && serverKey(it) in deadKeys }
+        edits -= dead.filter { it.subId == null }.map(::serverKey).toSet()
+        connectionChanged()
+        save()
+    }
     private lateinit var storage: SecureStateStore
     private var storageReady = false
     var vpnRequested = false; private set
@@ -69,6 +108,9 @@ object Repo {
             val o = JSONObject(saved)
             servers.value = o.optJSONArray("servers")?.mapObjects(Server::from) ?: emptyList()
             subs.value = o.optJSONArray("subs")?.mapObjects(Subscription::from) ?: emptyList()
+            hidden.value = o.strings("hiddenServers").toSet()
+            layouts.value = o.optJSONObject("layouts")?.let { obj -> obj.keys().asSequence().associateWith { obj.getString(it) } }.orEmpty()
+            edits = o.optJSONArray("serverEdits")?.mapObjects(Server::from)?.associateBy(::serverKey).orEmpty()
             preferences.load(Settings.from(o.optJSONObject("settings")))
             selection.value = Selection.from(o.optJSONObject("selection"))
             profiles.value = o.optJSONArray("profiles")?.mapObjects(RoutingProfile::from) ?: emptyList()
@@ -92,13 +134,54 @@ object Repo {
         val o = JSONObject().put("vpnRequested", vpnRequested)
             .put("servers", servers.value.toJsonArray { it.toJson() })
             .put("subs", subs.value.toJsonArray { it.toJson() })
-            .put("settings", settingsOverride.toJson())
+            .put("settings", settingsOverride.toJson()).put("layouts", JSONObject(layouts.value)).put("hiddenServers", JSONArray(hidden.value.toList())).put("serverEdits", JSONArray(edits.values.map { it.toJson() }))
             .put("selection", selection.value.toJson())
             .put("pings", JSONObject(pings.value as Map<*, *>))
             .put("profiles", profiles.value.toJsonArray { it.toJson() })
             .put("days", JSONObject().also { o -> days.value.forEach { (k, v) -> o.put(k, JSONArray().put(v.first).put(v.second)) } })
         return try { storage.write(o.toString()); true }
         catch (e: Exception) { message.value = "Не удалось сохранить защищённые данные"; false }
+    }
+
+    fun backup(): String {
+        check(save()) { "Не удалось сохранить данные" }
+        val data = JSONObject(requireNotNull(storage.read()))
+        listOf("vpnRequested", "pings", "days").forEach(data::remove)
+        return data.put("format", "tutun-android-1").toString()
+    }
+
+    fun restoreBackup(text: String) {
+        val obj = JSONObject(text)
+        require(obj.optString("format") == "tutun-android-1") { "Неверный формат копии Tutun" }
+        require(refreshingSubscriptions.value.isEmpty()) { "Дождитесь обновления подписок" }
+        val restoredServers = obj.getJSONArray("servers").mapObjects(Server::from)
+        restoredServers.forEach(ConnectionValidation::server)
+        val restoredSubs = obj.getJSONArray("subs").mapObjects(Subscription::from)
+        val restoredProfiles = obj.getJSONArray("profiles").mapObjects(RoutingProfile::from)
+        val restoredSettings = Settings.from(obj.getJSONObject("settings")).copy(
+            sendHWID = appliedSettings.value.sendHWID, hwidConsentVersion = appliedSettings.value.hwidConsentVersion)
+        val restoredSelection = Selection.from(obj.optJSONObject("selection"))
+        val restoredEdits = obj.getJSONArray("serverEdits").mapObjects(Server::from).associateBy(::serverKey)
+        val restoredHidden = obj.strings("hiddenServers").toSet()
+        val objLayouts = obj.getJSONObject("layouts")
+        val restoredLayouts = objLayouts.keys().asSequence().associateWith { objLayouts.getString(it) }
+        check(storageReady)
+        // Commit to the encrypted store before publishing any restored values.
+        val current = JSONObject(storage.read() ?: "{}")
+        obj.put("settings", restoredSettings.toJson()).put("vpnRequested", vpnRequested)
+            .put("days", current.optJSONObject("days")).put("pings", JSONObject())
+        storage.write(obj.toString())
+        preferences.load(restoredSettings)
+        servers.value = restoredServers
+        subs.value = restoredSubs
+        profiles.value = restoredProfiles
+        selection.value = restoredSelection
+        edits = restoredEdits
+        hidden.value = restoredHidden
+        layouts.value = restoredLayouts
+        pings.value = emptyMap()
+        L10n.select(restoredSettings.language)
+        connectionChanged()
     }
 
     @Synchronized fun setVpnRequested(value: Boolean): Boolean {
@@ -122,7 +205,7 @@ object Repo {
             val now = System.currentTimeMillis() / 1000
             subs.value.filter { it.enabled && now - it.lastUpdate >= it.updateIntervalHours * 3600L }.forEach { updateSubscription(it) }
         }
-        else if (servers.value.isNotEmpty()) pingAll()
+        else if (servers.value.isNotEmpty() && appliedSettings.value.pingOnLaunch) pingAll()
     }
 
     // MARK: подписки
@@ -165,7 +248,7 @@ object Repo {
         try {
             val (meta, batch) = withContext(Dispatchers.IO) { fetch(sub) }
             if (subs.value.none { it.id == sub.id }) return
-            servers.value = servers.value.filter { it.subId != sub.id } + batch.servers
+            servers.value = servers.value.filter { it.subId != sub.id } + batch.servers.map { edits[serverKey(it)] ?: it }
             // Профили маршрутов от провайдера заменяют прежние профили этой подписки.
             profiles.value = profiles.value.filter { it.subId != sub.id } + batch.profiles.map { it.copy(subId = sub.id) }
             if (batch.profiles.isNotEmpty() && appliedSettings.value.profileId == null) {
@@ -178,7 +261,7 @@ object Repo {
             }
             connectionChanged()
             save()
-            pingAll(sub.id)
+            if (appliedSettings.value.pingAfterUpdate) pingAll(sub.id)
         } catch (cancel: kotlinx.coroutines.CancellationException) {
             throw cancel
         } catch (e: Exception) {
@@ -190,7 +273,21 @@ object Repo {
         }
     }
 
+    fun warnExpiring(context: Context) {
+        val days = appliedSettings.value.expiryWarnDays
+        if (days == 0) return
+        val prefs = context.getSharedPreferences("subscription-warnings", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis() / 1000
+        val due = subs.value.filter { it.enabled && it.expire > now && it.expire - now <= days * 86400L && prefs.getLong(it.id, 0) != it.expire }
+        if (due.isEmpty()) return
+        message.value = due.joinToString("\n") { it.name + " · " + tr("Действует до: ") + java.text.DateFormat.getDateInstance().format(java.util.Date(it.expire * 1000)) }
+        prefs.edit().apply { due.forEach { putLong(it.id, it.expire) } }.apply()
+    }
+
     fun removeSubscription(sub: Subscription) {
+        layouts.value -= sub.id
+        hidden.value = hidden.value.filterNot { it.startsWith(sub.id + ":") }.toSet()
+        edits = edits.filterKeys { !it.startsWith(sub.id + ":") }
         subs.value = subs.value.filter { it.id != sub.id }
         servers.value = servers.value.filter { it.subId != sub.id }
         profiles.value = profiles.value.filter { it.subId != sub.id }
@@ -219,6 +316,12 @@ object Repo {
             require(data.size <= 16 * 1024 * 1024) { "Профиль больше 16 МБ" }
             val body = data.toString(Charsets.UTF_8)
             var meta = sub.copy(lastUpdate = System.currentTimeMillis() / 1000, lastError = null,
+                supportEmail = c.getHeaderField("support-email")?.takeIf { '@' in it && it.none(Char::isWhitespace) },
+                providerOptions = listOf("profile-description","announce-url","routing-enable","route-url","autorouting","server-address-resolve-enable",
+                    "server-address-resolve-dns-domain","server-address-resolve-dns-ip","fragmentation-enable","fragmentation-packets",
+                    "fragmentation-length","fragmentation-interval","noises-enable","noises-type","noises-packet","noises-delay").mapNotNull { key ->
+                    c.getHeaderField(key)?.take(1024)?.let { key to it }
+                }.toMap(),
                 supportURL = c.getHeaderField("support-url"), webPageURL = c.getHeaderField("profile-web-page-url"),
                 announce = c.getHeaderField("announce")?.let { LinkParser.base64Decode(it.removePrefix("base64:")) ?: it })
             c.getHeaderField("subscription-userinfo")?.split(";")?.forEach { part ->
@@ -237,23 +340,49 @@ object Repo {
             // Профиль маршрутов может прийти заголовком «routing» (формат Happ).
             c.getHeaderField("routing")?.let { r ->
                 (LinkParser.parseRoutingLink(r) ?: LinkParser.parseRoutingJSON(LinkParser.base64Decode(r) ?: r))?.let {
-                    batch = batch.copy(profiles = batch.profiles + it)
+                    batch = batch.copy(profiles = listOf(it) + batch.profiles)
                 }
             }
+            val routeURL = c.getHeaderField("autorouting")?.let { value ->
+                val offset = value.indexOf("https://", ignoreCase = true)
+                if (offset < 0) null else value.substring(offset).trim()
+            } ?: batch.routingURLs.firstOrNull()
+            routeURL?.let { fetchRoutingProfile(it) }?.let { batch = batch.copy(profiles = listOf(it.copy(subId = sub.id))) }
             if (batch.servers.isEmpty()) throw Exception("в подписке нет поддерживаемых серверов" +
                 (batch.errors.take(2).joinToString("; ").let { if (it.isEmpty()) "" else ": $it" }))
             return meta to batch
         } finally { c.disconnect() }
     }
 
-    private fun openSubscription(address: String): HttpURLConnection {
+    private fun fetchRoutingProfile(address: String): RoutingProfile? = runCatching {
+        val c = openSubscription(address, profileOnly = true)
+        try {
+            if (c.responseCode !in 200..299) return null
+            val limit = 1024 * 1024
+            val data = java.io.ByteArrayOutputStream()
+            c.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    if (data.size() + n > limit) return null
+                    data.write(buffer, 0, n)
+                }
+            }
+            val text = data.toString("UTF-8").trim()
+            LinkParser.parseRoutingJSON(text) ?: LinkParser.parseRoutingLink(text)
+                ?: LinkParser.base64Decode(text)?.let(LinkParser::parseRoutingJSON)
+        } finally { c.disconnect() }
+    }.getOrNull()
+
+    private fun openSubscription(address: String, profileOnly: Boolean = false): HttpURLConnection {
         var url = URL(address)
-        val allowHttp = appliedSettings.value.allowHttpSubscriptions
+        val allowHttp = !profileOnly && appliedSettings.value.allowHttpSubscriptions
         SubscriptionRequestPolicy.requireAllowed(url, allowHttp)
-        var deviceHeaders = SubscriptionRequestPolicy.sendDeviceHeaders(appliedSettings.value)
+        var deviceHeaders = !profileOnly && SubscriptionRequestPolicy.sendDeviceHeaders(appliedSettings.value)
         repeat(6) {
             val c = url.openConnection() as HttpURLConnection
-            c.connectTimeout = 20_000; c.readTimeout = 30_000; c.instanceFollowRedirects = false
+            c.connectTimeout = appliedSettings.value.subTimeout * 1000; c.readTimeout = c.connectTimeout; c.instanceFollowRedirects = false
             c.setRequestProperty("User-Agent", "Tutun/${BuildConfig.VERSION_NAME} (Android)")
             if (SubscriptionRequestPolicy.deviceHeadersFor(url, deviceHeaders)) {
                 c.setRequestProperty("X-HWID", hwid)
@@ -319,7 +448,8 @@ object Repo {
 
     fun usable(): List<Server> {
         val disabled = subs.value.filter { !it.enabled }.map { it.id }.toSet()
-        return servers.value.filter { it.subId !in disabled && LinkParser.rejectReason(it) == null }
+        val enabled = servers.value.filter { serverKey(it) !in hidden.value && it.subId !in disabled && LinkParser.rejectReason(it) == null }
+        return if (appliedSettings.value.deduplicate) enabled.distinctBy { it.outbound } else enabled
     }
 
     private fun byPing(list: List<Server>): List<Server> {

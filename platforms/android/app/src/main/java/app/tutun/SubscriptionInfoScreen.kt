@@ -64,6 +64,15 @@ fun SubscriptionInfoScreen(id: String, close: () -> Unit) {
                         } }
                         item { SecondaryButton(tr("Показать QR-код"), Modifier.fillMaxWidth()) { qr = true } }
                         item { SecondaryButton(tr("Обновить"), Modifier.fillMaxWidth()) { scope.launch { Repo.updateSubscription(sub) } } }
+                        item { sub.supportEmail?.let { email ->
+                            SecondaryButton(tr("Написать в поддержку"), Modifier.fillMaxWidth()) {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", email, null))) }
+                            }
+                        } }
+                        if (sub.providerOptions.isNotEmpty()) item { Card {
+                            Section(tr("Настройки провайдера"))
+                            sub.providerOptions.forEach { (key, value) -> Text("$key · $value", color = C.text2) }
+                        } }
                         item { sub.supportURL?.let { SecondaryButton(tr("Поддержка"), Modifier.fillMaxWidth()) { link(it) } } }
                         item { sub.webPageURL?.let { SecondaryButton(tr("Кабинет"), Modifier.fillMaxWidth()) { link(it) } } }
                         item { SecondaryButton(tr("Удалить подписку"), Modifier.fillMaxWidth(), C.bad) { remove = true } }

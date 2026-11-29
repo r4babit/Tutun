@@ -45,6 +45,7 @@ object GeoUpdates {
         running = true
         error.value = null
         progress.value = Status("download", names.first())
+        val sources = Repo.appliedSettings.value
         val proxy = if (VpnState.status.value.isActive) Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", ConfigBuilder.SOCKS_PORT)) else Proxy.NO_PROXY
         TutunApp.scope.launch(Dispatchers.IO) {
             val dir = File(ctx.filesDir, "geo-" + UUID.randomUUID())
@@ -55,9 +56,10 @@ object GeoUpdates {
                 }
                 check(dir.mkdir())
                 for (name in names) {
+                    val address = (if (name == "geoip.dat") sources.geoipURL else sources.geositeURL).ifBlank { source + name }
                     val digest = MessageDigest.getInstance("SHA-256")
                     progress.value = Status("download", name)
-                    fetch(name, proxy) { conn ->
+                    fetch(address, proxy) { conn ->
                         val total = conn.contentLengthLong
                         var count = 0L
                         conn.inputStream.use { input -> File(dir, name).outputStream().use { out ->
@@ -76,7 +78,7 @@ object GeoUpdates {
                         check(count > 100_000 && (total < 0 || count == total)) { "$name: incomplete" }
                     }
                     progress.value = Status("verify", name)
-                    val expected = fetch("$name.sha256sum", proxy) { conn ->
+                    val expected = fetch("$address.sha256sum", proxy) { conn ->
                         conn.inputStream.buffered().use { input ->
                             val bytes = ByteArray(64)
                             java.io.DataInputStream(input).readFully(bytes)
@@ -99,12 +101,14 @@ object GeoUpdates {
     }
 
     private fun <T> fetch(name: String, proxy: Proxy, read: (HttpsURLConnection) -> T): T {
-        val conn = URL(source + name).openConnection(proxy) as HttpsURLConnection
+        val url = URL(name)
+        require(url.protocol == "https") { "Для геобаз требуется HTTPS" }
+        val conn = url.openConnection(proxy) as HttpsURLConnection
         try {
             conn.connectTimeout = 15000
             conn.readTimeout = 30000
             conn.setRequestProperty("Accept-Encoding", "identity")
-            check(conn.responseCode == 200) { "$name: HTTP ${conn.responseCode}" }
+            check(conn.responseCode == 200) { "HTTP ${conn.responseCode}" }
             return read(conn)
         } finally { conn.disconnect() }
     }
@@ -120,7 +124,9 @@ fun GeoUpdateCard() {
     Card {
         SwitchRow(tr("Обновлять раз в неделю"), settings.geoAutoUpdate) { v -> Repo.updateSettings { it.copy(geoAutoUpdate = v) } }
         Text(tr("Обновлены") + " · " + if (updated > 0) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(updated)) else tr("ещё нет"))
-        Button(enabled = p == null, onClick = { GeoUpdates.start(ctx) }) { Text(tr("Обновить сейчас")) }
+        PrimaryButton(tr("Обновить сейчас"), Modifier.fillMaxWidth(), enabled = p == null) { GeoUpdates.start(ctx) }
+        SettingField("geoip.dat · HTTPS", settings.geoipURL) { v -> Repo.updateSettings { it.copy(geoipURL = v.trim()) } }
+        SettingField("geosite.dat · HTTPS", settings.geositeURL) { v -> Repo.updateSettings { it.copy(geositeURL = v.trim()) } }
         p?.let { s ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val fraction = if (s.total > 0) (s.bytes.toFloat() / s.total).coerceIn(0f, 1f) else null

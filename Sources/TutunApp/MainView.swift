@@ -375,7 +375,11 @@ struct StatusColumn: View {
     }
 
     @ViewBuilder var notices: some View {
-        if let r = updater.available {
+        if updater.state == .installing {
+            Text(updater.preparing ? tr("Устанавливаю…") : tr("Загрузка")).font(.caption)
+            if let fraction = updater.downloaded, !updater.preparing { ProgressView(value: fraction) }
+            else { ProgressView().progressViewStyle(.linear) }
+        } else if let r = updater.available {
             Button {
                 m.settingsPane = .about
                 MainWindowSizer.show(m, .settings)

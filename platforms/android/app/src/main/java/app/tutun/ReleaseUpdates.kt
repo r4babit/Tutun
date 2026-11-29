@@ -23,7 +23,7 @@ internal object ReleaseUpdates {
         version.takeIf { firstDifference != null && firstDifference.first > firstDifference.second }
     }
     @Suppress("DEPRECATION")
-    suspend fun download(ctx: Context, version: String): File = withContext(Dispatchers.IO) {
+    suspend fun download(ctx: Context, version: String, progress: (Long, Long) -> Unit): File = withContext(Dispatchers.IO) {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         val dest = File.createTempFile("Tutun-", ".apk", dir)
         try {
@@ -39,15 +39,28 @@ internal object ReleaseUpdates {
                     total += read
                     require(total <= 314572800)
                     output.write(buffer, 0, read)
+                    progress(total, request.contentLengthLong)
                 }
             } }
-            val pm = ctx.packageManager
-            val candidate = requireNotNull(pm.getPackageArchiveInfo(dest.path, PackageManager.GET_SIGNATURES))
-            val existing = pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNATURES)
-            require(candidate.packageName == existing.packageName && candidate.versionName == version && candidate.versionCode > existing.versionCode)
-            val trusted = existing.signatures.orEmpty().toSet()
-            require(trusted.isNotEmpty() && trusted == candidate.signatures.orEmpty().toSet()) { "APK signing certificate mismatch" }
-            dest
+            validate(ctx, version, dest)
+            val ready = File(dir, "Tutun-$version.apk")
+            check(dest.renameTo(ready)) { "Не удалось сохранить APK" }
+            ready
         } catch (e: Exception) { dest.delete(); throw e }
+    }
+
+    suspend fun cached(ctx: Context, version: String): File? = withContext(Dispatchers.IO) {
+        val file = File(ctx.cacheDir, "updates/Tutun-$version.apk")
+        if (file.isFile && runCatching { validate(ctx, version, file) }.isSuccess) file else null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun validate(ctx: Context, version: String, dest: File) {
+        val pm = ctx.packageManager
+        val candidate = requireNotNull(pm.getPackageArchiveInfo(dest.path, PackageManager.GET_SIGNATURES))
+        val existing = pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNATURES)
+        require(candidate.packageName == existing.packageName && candidate.versionName == version && candidate.versionCode > existing.versionCode)
+        val trusted = existing.signatures.orEmpty().toSet()
+        require(trusted.isNotEmpty() && trusted == candidate.signatures.orEmpty().toSet()) { "APK signing certificate mismatch" }
     }
 }

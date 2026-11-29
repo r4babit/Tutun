@@ -36,6 +36,8 @@ final class Updater: ObservableObject {
     }
 
     @Published private(set) var state: State = .idle
+    @Published private(set) var downloaded: Double?
+    @Published private(set) var preparing = false
     /// Установленная версия отозвана манифестом выпуска: обновление настойчиво предлагается при каждой проверке.
     @Published private(set) var revoked = false
     @Published private(set) var lastCheck: Date? = UserDefaults.standard.object(forKey: "tutun.updateLastCheck") as? Date {
@@ -119,6 +121,8 @@ final class Updater: ObservableObject {
     /// Скачать, сверить контрольную сумму, проверить приложение, заменить себя и перезапуститься.
     func install() async {
         guard let r = available else { return }
+        downloaded = nil
+        preparing = false
         state = .installing
         do {
             let dest = Bundle.main.bundleURL
@@ -130,9 +134,15 @@ final class Updater: ObservableObject {
             try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
 
             let zip = work.appendingPathComponent("Tutun.zip")
-            let (tmp, zr) = try await URLSession.shared.download(from: r.asset("Tutun.zip")!.browser_download_url)
-            guard (zr as? HTTPURLResponse)?.statusCode == 200 else { throw Failure(tr("Не удалось скачать обновление")) }
-            try FileManager.default.moveItem(at: tmp, to: zip)
+            let delegate = DownloadMeter(destination: zip) { [weak self] fraction in
+                Task { @MainActor in
+                    guard let self, self.state == .installing, !self.preparing else { return }
+                    self.downloaded = max(self.downloaded ?? 0, fraction)
+                }
+            }
+            try await delegate.fetch(r.asset("Tutun.zip")!.browser_download_url)
+            downloaded = 1
+            preparing = true
             let (sumData, sr) = try await URLSession.shared.data(from: r.asset("Tutun.zip.sha256")!.browser_download_url)
             guard (sr as? HTTPURLResponse)?.statusCode == 200,
                   let expected = String(data: sumData, encoding: .utf8)?.split(whereSeparator: { $0.isWhitespace }).first.map(String.init)?.lowercased()
@@ -147,14 +157,14 @@ final class Updater: ObservableObject {
             else { throw Failure(tr("Подпись обновления не прошла проверку — файл не от автора Tutun")) }
 
             let unpacked = work.appendingPathComponent("app")
-            try Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path])
+            try await Task.detached { try Self.run("/usr/bin/ditto", ["-x", "-k", zip.path, unpacked.path]) }.value
             let newApp = unpacked.appendingPathComponent("Tutun.app")
             let info = NSDictionary(contentsOf: newApp.appendingPathComponent("Contents/Info.plist"))
             guard info?["CFBundleIdentifier"] as? String == Self.bundleID,
                   info?["CFBundleShortVersionString"] as? String == r.version else {
                 throw Failure(tr("В архиве не то приложение"))
             }
-            try Self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path])
+            try await Task.detached { try Self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path]) }.value
             try UpdateTrust.validate(newApp, against: dest)
 
             // Замену делает отдельный скрипт после выхода Tutun; если копирование не удалось — возвращает старую версию.
@@ -163,8 +173,11 @@ final class Updater: ObservableObject {
             guard let swap else { throw Failure("Update installer is missing") }
             try FileManager.default.copyItem(at: swap, to: script)
             let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/bash")
-            p.arguments = [script.path, String(ProcessInfo.processInfo.processIdentifier), dest.path, newApp.path, work.path, UUID().uuidString]
+            guard let helper = Bundle.main.url(forResource: "tutun-update", withExtension: nil) else { throw Failure("Update helper is missing") }
+            let copy = work.appendingPathComponent("tutun-update")
+            try FileManager.default.copyItem(at: helper, to: copy)
+            p.executableURL = copy
+            p.arguments = [script.path, String(ProcessInfo.processInfo.processIdentifier), dest.path, newApp.path, work.path, UUID().uuidString, tr("Устанавливаю…"), tr("Не удалось установить обновление")]
             try p.run()
             NSApp.terminate(nil)
         } catch {
@@ -196,5 +209,47 @@ final class Updater: ObservableObject {
     struct Failure: LocalizedError {
         let errorDescription: String?
         init(_ s: String) { errorDescription = s }
+    }
+}
+
+// URLSession delivers the download and completion callbacks on its serial delegate queue.
+private final class DownloadMeter: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    let destination: URL
+    let report: @Sendable (Double) -> Void
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var lastPercent = -1
+    private var saved = false
+    private var saveError: Error?
+    init(destination: URL, report: @escaping @Sendable (Double) -> Void) {
+        self.destination = destination
+        self.report = report
+    }
+    func fetch(_ url: URL) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+            session.downloadTask(with: url).resume()
+            session.finishTasksAndInvalidate()
+        }
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard (downloadTask.response as? HTTPURLResponse)?.statusCode == 200 else {
+            saveError = URLError(.badServerResponse); return
+        }
+        do { try FileManager.default.moveItem(at: location, to: destination); saved = true }
+        catch { saveError = error }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let failure = error ?? saveError { continuation?.resume(throwing: failure) }
+        else if saved { continuation?.resume() }
+        else { continuation?.resume(throwing: URLError(.cannotCreateFile)) }
+        continuation = nil
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        let fraction = min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+        let percent = Int(fraction * 100)
+        if percent != lastPercent { lastPercent = percent; report(fraction) }
     }
 }
