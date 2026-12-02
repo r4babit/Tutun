@@ -98,6 +98,10 @@ class MainActivity : ComponentActivity() {
         if (i != null) vpnPermission.launch(i) else TutunVpnService.start(this)
     }
 
+    val updatePermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (packageManager.canRequestPackageInstalls()) UpdateSession.openInstaller(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lifecycleScope.launch {
@@ -107,7 +111,7 @@ class MainActivity : ComponentActivity() {
                 }
                 launch {
                     UpdateSession.status.collect { state ->
-                        if (state.step == UpdateStep.Ready && packageManager.canRequestPackageInstalls())
+                        if (state.step == UpdateStep.Ready)
                             UpdateSession.openInstaller(this@MainActivity)
                     }
                 }
@@ -179,7 +183,7 @@ fun HomeScreen(act: MainActivity) {
 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 20.dp)) {
-        if (sheet != Sheet.SETTINGS) DownloadStrip()
+        if (sheet != Sheet.SETTINGS) HomeUpdateBanner(act)
         Spacer(Modifier.height(18.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {

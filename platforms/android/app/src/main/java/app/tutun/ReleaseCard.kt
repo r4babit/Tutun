@@ -59,11 +59,12 @@ internal object UpdateSession {
     fun openInstaller(act: MainActivity) {
         val state = status.value
         val apk = state.apk ?: return
-        if (!act.packageManager.canRequestPackageInstalls()) {
-            act.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", act.packageName, null)))
-            return
-        }
         try {
+            if (!act.packageManager.canRequestPackageInstalls()) {
+                status.value = state.copy(step = UpdateStep.Installer)
+                act.updatePermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", act.packageName, null)))
+                return
+            }
             val uri = FileProvider.getUriForFile(act, act.packageName + ".updates", apk)
             status.value = state.copy(step = UpdateStep.Installer)
             act.startActivity(Intent(Intent.ACTION_INSTALL_PACKAGE, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -104,6 +105,25 @@ internal fun ReleaseCard(act: MainActivity) {
         if (auto) ChoiceRow(tr("Как часто"), days, listOf(1,7,14,30), { when (it) { 1 -> tr("Раз в день"); 7 -> tr("Раз в неделю"); 14 -> tr("Раз в 2 недели"); else -> tr("Раз в месяц") } }) {
             days = it; prefs.edit().putInt("days", it).apply()
         }
+    }
+}
+
+@Composable
+internal fun HomeUpdateBanner(act: MainActivity) {
+    val state by UpdateSession.status.collectAsState()
+    when (state.step) {
+        UpdateStep.Available -> SecondaryButton(tr("Доступна версия %@", state.version.orEmpty()) + " · " + tr("Обновить"), Modifier.fillMaxWidth()) {
+            UpdateSession.download(act.applicationContext)
+        }
+        UpdateStep.Downloading -> DownloadStrip()
+        UpdateStep.Ready, UpdateStep.Installer -> TextButton(onClick = { UpdateSession.openInstaller(act) }) {
+            Text("Открыть установщик")
+        }
+        UpdateStep.Error -> if (state.version != null) {
+            Text(state.error, color = C.bad)
+            TextButton(onClick = { UpdateSession.download(act.applicationContext) }) { Text(tr("Повторить")) }
+        }
+        else -> Unit
     }
 }
 

@@ -381,6 +381,7 @@ struct StatusColumn: View {
             else { ProgressView().progressViewStyle(.linear) }
         } else if let r = updater.available {
             Button {
+                Task { await updater.install() }
                 m.settingsPane = .about
                 MainWindowSizer.show(m, .settings)
             } label: {

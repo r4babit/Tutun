@@ -208,9 +208,14 @@ public sealed class MainWindow : Window
         }
         else if (UpdateModel.Shared.Available is { } upd)
         {
-            var banner = Banner(L.F("Доступна версия %@", upd.Version) + ". " + L.T(Updater.VpnStaysNote) + " " + L.T("Установить — «Настройки → О Tutun»."), "On");
-            banner.Cursor = Cursors.Hand;
-            banner.MouseLeftButtonUp += (_, _) => { SetPanel(SidePanel.Settings); settingsPanel.ShowAbout(); };
+            var title = L.F("Доступна версия %@ — нажмите, чтобы обновить. VPN не отключится.", upd.Version);
+            var banner = Flat(Banner(title, "On"), () =>
+            {
+                SetPanel(SidePanel.Settings);
+                settingsPanel.ShowAbout();
+                _ = UpdateModel.Shared.Install();
+            }, title, new Thickness(0));
+            banner.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             top.Children.Add(WithMargin(banner, 0, 0, 0, 14));
         }
         if (m.DaemonOutdated) top.Children.Add(WithMargin(Banner("Служба от другой версии Tutun — нажмите «Обновить службу»."), 0, 0, 0, 14));
