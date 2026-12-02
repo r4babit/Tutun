@@ -81,7 +81,7 @@ public static class Updater
         if (Revoked(tag)) throw new InvalidDataException("Предлагаемая версия отозвана");
         UiPrefs.Current.HighestReleaseSequence = sequence;
         UiPrefs.Current.Save();
-        return new UpdateInfo(tag, o.Str("body") ?? "", o.Str("html_url") ?? ReleasesPage, zip, Asset(ZipName + ".sha256"), archiveSig, Revoked(CurrentVersion));
+        return new UpdateInfo(tag, manifest["notes"].Str("windows") ?? "", o.Str("html_url") ?? ReleasesPage, zip, Asset(ZipName + ".sha256"), archiveSig, Revoked(CurrentVersion));
     }
 
     static void VerifyReleaseSignature(byte[] data, string signature)

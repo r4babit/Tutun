@@ -25,6 +25,7 @@ public struct ReleaseManifest: Codable, Equatable, Sendable {
     public var sequence: Int?
     public var minimumVersion: String?
     /// Отдельные отозванные версии.
+    public var notes: [String: String]?
     public var blocked: [String]
 
     public init(version: String, minimumVersion: String? = nil, blocked: [String] = []) {
@@ -36,6 +37,7 @@ public struct ReleaseManifest: Codable, Equatable, Sendable {
         version = try c.decode(String.self, forKey: .version)
         sequence = try c.decodeIfPresent(Int.self, forKey: .sequence)
         minimumVersion = try c.decodeIfPresent(String.self, forKey: .minimumVersion)
+        notes = try? c.decode([String: String].self, forKey: .notes)
         blocked = try c.decodeIfPresent([String].self, forKey: .blocked) ?? []
     }
 

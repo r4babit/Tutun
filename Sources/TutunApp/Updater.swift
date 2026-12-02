@@ -21,7 +21,7 @@ final class Updater: ObservableObject {
             let browser_download_url: URL
         }
         let tag_name: String
-        let body: String?
+        var macNotes: String?
         let html_url: URL
         let assets: [Asset]
         var version: String { tag_name.hasPrefix("v") ? String(tag_name.dropFirst()) : tag_name }
@@ -87,7 +87,7 @@ final class Updater: ObservableObject {
             let highest = UserDefaults.standard.integer(forKey: "tutun.releaseSequence")
             if code == 404 && highest == 0 { state = .noReleases; return }
             guard code == 200 else { throw Failure(tr("GitHub ответил ошибкой \(code)")) }
-            let r = try JSONDecoder().decode(Release.self, from: data)
+            var r = try JSONDecoder().decode(Release.self, from: data)
             guard r.asset("Tutun.zip") != nil, r.asset("Tutun.zip.sha256") != nil else {
                 throw Failure(tr("В релизе \(r.tag_name) нет файла Tutun.zip"))
             }
@@ -102,6 +102,7 @@ final class Updater: ObservableObject {
             if sequence > highest { UserDefaults.standard.set(sequence, forKey: "tutun.releaseSequence") }
             guard AppVersion.isNewer(r.version, than: Self.currentVersion) else { state = .upToDate; revoked = false; return }
             revoked = manifest?.revokes(Self.currentVersion) ?? false
+            r.macNotes = manifest?.notes?["macos"]
             state = .available(r)
             let key = "tutun.updateNotified"
             if revoked {

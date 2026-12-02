@@ -1,7 +1,7 @@
 #!/bin/bash
 # Выпуск новой версии на GitHub: из неё Tutun у всех получит обновление.
 #   1) поднять номер в файле VERSION (например 2.1.0 → 2.2.0);
-#   2) scripts/release.sh "Что нового — пара строк"
+#   2) заполнить release-notes/<версия>.json и выполнить scripts/release.sh --publish
 # Повторный запуск с тем же номером ничего не ломает: если релиз уже есть, скрипт останавливается.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 shift
 REPO=r4babit/Tutun
 V=$(tr -d '[:space:]' < VERSION)
-NOTES=${1:?Использование: scripts/release.sh \"что нового\"}
+NOTES=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["common"].strip() or "Доступна новая версия Tutun.")' "release-notes/$V.json")
 [[ "$V" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "В VERSION не номер версии: $V"; exit 1; }
 if gh release view "v$V" --repo "$REPO" >/dev/null 2>&1; then
   echo "Релиз v$V уже есть на GitHub. Поднимите номер в VERSION."; exit 1

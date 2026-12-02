@@ -51,6 +51,19 @@ case "sign":
 case "manifest":
     guard args.count == 5 else { die("manifest <версия> <мин.версия|-> <отозванные|-> <куда>") }
     var object: [String: Any] = ["version": args[1], "blocked": args[3] == "-" ? [] : args[3].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }]
+    let notesURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("release-notes/\(args[1]).json")
+    guard let notesData = try? Data(contentsOf: notesURL),
+          let notes = try? JSONDecoder().decode([String: String].self, from: notesData),
+          Set(notes.keys) == Set(["common", "macos", "windows", "android"]),
+          notes.values.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+    else { die("Заполните release-notes/\(args[1]).json для этой версии") }
+    var platformNotes: [String: String] = [:]
+    for platform in ["macos", "windows", "android"] {
+        platformNotes[platform] = [notes["common"], notes[platform]].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+    object["notes"] = platformNotes
     // Повторная сборка в ту же секунду или перевод часов назад не понижает номер.
     let stateDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/TutunRelease")
     do {

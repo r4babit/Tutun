@@ -13,14 +13,19 @@ import java.io.File
 
 internal object ReleaseUpdates {
     private const val releases = "https://github.com/r4babit/Tutun/releases"
-    suspend fun latest(): String? = withContext(Dispatchers.IO) {
+    data class Release(val version: String, val notes: String)
+
+    suspend fun latest(): Release? = withContext(Dispatchers.IO) {
         val request = URL("$releases/latest/download/Tutun-release.json").openConnection()
         request.connectTimeout = 15000
         request.readTimeout = 20000
-        val version = JSONObject(request.getInputStream().bufferedReader().use { it.readText() }).getString("version")
+        val manifest = JSONObject(request.getInputStream().bufferedReader().use { it.readText() })
+        val version = manifest.getString("version")
         require(version.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+")))
         val firstDifference = version.split('.').map(String::toInt).zip(BuildConfig.VERSION_NAME.split('.').map(String::toInt)).firstOrNull { it.first != it.second }
-        version.takeIf { firstDifference != null && firstDifference.first > firstDifference.second }
+        if (firstDifference != null && firstDifference.first > firstDifference.second)
+            Release(version, manifest.optJSONObject("notes")?.optString("android").orEmpty())
+        else null
     }
     @Suppress("DEPRECATION")
     suspend fun download(ctx: Context, version: String, progress: (Long, Long) -> Unit): File = withContext(Dispatchers.IO) {

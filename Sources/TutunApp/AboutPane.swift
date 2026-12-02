@@ -24,7 +24,7 @@ struct AboutPane: View {
             Section(tr("Обновления")) {
                 status
                 if let r = up.available {
-                    if let notes = r.body?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+                    if let notes = r.macNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(tr("Что нового")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             Text(notes).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

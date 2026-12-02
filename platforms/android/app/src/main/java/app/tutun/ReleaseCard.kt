@@ -16,7 +16,7 @@ import java.io.File
 
 internal enum class UpdateStep { Idle, Checking, Current, Available, Downloading, Ready, Installer, Error }
 internal data class UpdateStatus(val step: UpdateStep = UpdateStep.Idle, val version: String? = null,
-    val received: Long = 0, val total: Long = 0, val apk: File? = null, val error: String = "")
+    val received: Long = 0, val total: Long = 0, val apk: File? = null, val error: String = "", val notes: String = "")
 
 internal object UpdateSession {
     val status = MutableStateFlow(UpdateStatus())
@@ -31,12 +31,13 @@ internal object UpdateSession {
         status.value = UpdateStatus(UpdateStep.Checking)
         job = scope.launch {
             try {
-                val version = ReleaseUpdates.latest()
+                val release = ReleaseUpdates.latest()
+                val version = release?.version
                 prefs.edit().putLong("last", System.currentTimeMillis()).apply()
                 val cached = version?.let { ReleaseUpdates.cached(ctx, it) }
                 status.value = when {
-                    cached != null -> UpdateStatus(UpdateStep.Installer, version, apk = cached)
-                    version != null -> UpdateStatus(UpdateStep.Available, version)
+                    cached != null -> UpdateStatus(UpdateStep.Installer, version, apk = cached, notes = release?.notes.orEmpty())
+                    version != null -> UpdateStatus(UpdateStep.Available, version, notes = release.notes)
                     else -> UpdateStatus(UpdateStep.Current)
                 }
             } catch (e: Exception) { status.value = UpdateStatus(UpdateStep.Error, error = e.localizedMessage.orEmpty()) }
@@ -46,14 +47,15 @@ internal object UpdateSession {
     fun download(ctx: Context) {
         val version = status.value.version ?: return
         if (job?.isActive == true) return
-        status.value = UpdateStatus(UpdateStep.Downloading, version)
+        val downloading = status.value.copy(step = UpdateStep.Downloading, received = 0, total = 0, error = "")
+        status.value = downloading
         job = scope.launch {
             try {
                 val apk = ReleaseUpdates.download(ctx.applicationContext, version) { received, total ->
-                    status.value = UpdateStatus(UpdateStep.Downloading, version, received, total)
+                    status.value = downloading.copy(received = received, total = total)
                 }
-                status.value = UpdateStatus(UpdateStep.Ready, version, apk = apk)
-            } catch (e: Exception) { status.value = UpdateStatus(UpdateStep.Error, version, error = e.localizedMessage.orEmpty()) }
+                status.value = downloading.copy(step = UpdateStep.Ready, apk = apk)
+            } catch (e: Exception) { status.value = downloading.copy(step = UpdateStep.Error, error = e.localizedMessage.orEmpty()) }
         }
     }
     fun openInstaller(act: MainActivity) {
@@ -92,6 +94,10 @@ internal fun ReleaseCard(act: MainActivity) {
             UpdateStep.Error -> state.error
         }
         if (text.isNotEmpty()) Text(text, color = C.text2)
+        if (state.notes.isNotBlank()) {
+            Text(tr("Что нового"), style = MaterialTheme.typography.labelMedium)
+            Text(state.notes, color = C.text2)
+        }
         if (state.step == UpdateStep.Downloading && state.total > 0)
             LinearProgressIndicator(progress = { (state.received.toFloat() / state.total).coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())
         else if (state.step == UpdateStep.Downloading || state.step == UpdateStep.Checking) LinearProgressIndicator()
