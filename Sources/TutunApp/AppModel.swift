@@ -1263,11 +1263,22 @@ final class AppModel: ObservableObject {
         chmod(url.path, 0o600)   // в копии ссылки подписок и ключи серверов
     }
 
+    func confirmKillSwitch() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = tr("Аварийная блокировка при потере туннеля")
+        alert.informativeText = tr("Без работающего VPN обычный интернет может стать недоступен, в том числе после перезапуска устройства.")
+        alert.addButton(withTitle: tr("Отмена"))
+        alert.addButton(withTitle: tr("Включить"))
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     func importBackup(from url: URL) throws {
         let s = try JSONDecoder.tunnel.decode(Store.self, from: Data(contentsOf: url))
         let hwid = settings.hwid
         servers = s.servers; subscriptions = s.subscriptions; profiles = s.profiles
         var st = s.settings; st.hwid = hwid.isEmpty ? st.hwid : hwid   // ID устройства этого мака не меняем
+        if st.killSwitch && !settings.killSwitch { st.killSwitch = confirmKillSwitch() }
         settings = st
         message = tr("Восстановлено: серверов \(s.servers.count), подписок \(s.subscriptions.count)")
     }

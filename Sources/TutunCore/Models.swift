@@ -121,7 +121,7 @@ public struct DaemonStatus: Codable, Sendable {
     public var log: [String] = []
 
     public static let statusChangedNotification = "local.tutun.daemon.status-changed"
-    public static let daemonVersion = "2.18"
+    public static let daemonVersion = "2.19"
     public init() {}
 }
 

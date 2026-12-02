@@ -2,6 +2,21 @@ import XCTest
 import TutunShared
 
 final class TutunSharedTests: XCTestCase {
+    func testKillSwitchRequiresExplicitOptIn() throws {
+        let legacy = Data(#"{"killSwitch":true}"#.utf8)
+        XCTAssertFalse(try JSONDecoder().decode(AppSettings.self, from: legacy).killSwitch)
+        var settings = AppSettings()
+        XCTAssertFalse(settings.killSwitch)
+        for enabled in [true, false] {
+            settings.killSwitch = enabled
+            let saved = try JSONEncoder().encode(settings)
+            let restored = try JSONDecoder().decode(AppSettings.self, from: saved)
+            XCTAssertEqual(restored.killSwitch, enabled)
+            let resaved = try JSONEncoder().encode(restored)
+            XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: resaved).killSwitch, enabled)
+        }
+    }
+
     func testPublishedExamplesAndPreferenceSchemaStayAligned() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         for name in ["empty-profile", "demo-profile"] {

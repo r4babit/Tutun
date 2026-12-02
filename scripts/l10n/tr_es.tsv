@@ -501,3 +501,5 @@ VPN не отключится во время обновления. Устано
 Добавляет пакеты в начало соединения. Включайте по рекомендации провайдера VPN.	Añade paquetes al inicio de la conexión. Actívalo si lo recomienda tu proveedor de VPN.
 Помогает применить правила для сайтов, когда приложению известен только IP-адрес.	Ayuda a aplicar reglas de sitios cuando la aplicación solo conoce la IP.
 Устанавливаю базы…	Instalando bases de datos…
+
+Без работающего VPN обычный интернет может стать недоступен, в том числе после перезапуска устройства.	Sin una VPN activa, puedes perder el acceso a Internet, incluso después de reiniciar el dispositivo.

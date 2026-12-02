@@ -1001,9 +1001,11 @@ public sealed class AppModel
 
     public void ExportBackup(string path) => File.WriteAllText(path, Json.Serialize(Snapshot(), pretty: true));
 
-    public void ImportBackup(string path)
+    public void ImportBackup(string path, Func<bool> confirmKillSwitch)
     {
         var s = Json.Deserialize<Store>(File.ReadAllText(path)) ?? throw new InvalidDataException("пустой файл");
+        if (s.Settings.KillSwitch && !Applied.KillSwitch)
+            s.Settings.KillSwitch = confirmKillSwitch();
         var hwid = Applied.Hwid;
         Apply(s);
         // ID устройства этого компьютера не меняем; Windows-специфичные поля — свои.

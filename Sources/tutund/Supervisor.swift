@@ -9,7 +9,7 @@ final class Supervisor {
     struct Desired: Codable {
         var active = false
         var mode: ConnectionMode = .tun
-        var killSwitch = true
+        var killSwitchOptIn: Bool?
         var serverLabel: String?
         var hasHelper = false
         var selector: SelectorParams?
@@ -100,7 +100,12 @@ final class Supervisor {
                let saved = try? JSONDecoder.tunnel.decode(Desired.self, from: d) {
                 desired = saved
             }
-            protectAfterTunFailure()
+            if guardsTraffic {
+                protectAfterTunFailure()
+            } else {
+                do { try firewall.release() }
+                catch { Log.write(error.localizedDescription); transition(to: .failed); return }
+            }
             let protectionFailed = guardsTraffic && !firewall.isActive
             killStrays()
             do { try systemProxy.restore() }
@@ -248,7 +253,7 @@ final class Supervisor {
         if req.singBoxConfig != nil { replace(tmpS, singBoxConfigPath) }
         if req.helperConfig != nil { replace(tmpH, helperConfigPath) } else { try? fm.removeItem(atPath: helperConfigPath) }
 
-        desired = Desired(active: true, mode: mode, killSwitch: req.killSwitch ?? true, serverLabel: req.serverLabel,
+        desired = Desired(active: true, mode: mode, killSwitchOptIn: plan.settings.killSwitch, serverLabel: req.serverLabel,
                           hasHelper: req.helperConfig != nil, selector: req.selector,
                           current: (req.selector?.candidates ?? 1) > 1 ? "p0" : nil,
                           verboseLog: plan.settings.logLevel == "debug",
@@ -423,7 +428,7 @@ final class Supervisor {
             }
             guard waitTun(timeout: 5) else {
                 protectAfterTunFailure()
-                if !desired.killSwitch { setSystemDNS(false) }
+                if desired.killSwitchOptIn != true { setSystemDNS(false) }
                 if let p = singBox { p.terminate() }
                 transition(to: .reconnecting(probeFailed: false))
                 return
@@ -498,7 +503,7 @@ final class Supervisor {
         singBox = nil
         protectAfterTunFailure()
         // Без аварийной блокировки трафик идёт напрямую — значит, и DNS должен работать без туннеля.
-        if !desired.killSwitch { setSystemDNS(false) }
+        if desired.killSwitchOptIn != true { setSystemDNS(false) }
         restarts += 1
         Log.write("sing-box завершился (код \(p.terminationStatus)), перезапуск через 2 с")
         transition(to: .reconnecting(probeFailed: false))
@@ -519,7 +524,7 @@ final class Supervisor {
         xrayFailStreak += 1
         transition(to: .reconnecting(probeFailed: false))
         // Без «блокировки при обрыве» отпускаем трафик напрямую, пока ядро не поднимется.
-        if !desired.killSwitch {
+        if desired.killSwitchOptIn != true {
             if let p = singBox { singBox = nil; p.terminate() }
             if proxySet { setSystemProxy(false) }
             setSystemDNS(false)
@@ -557,7 +562,7 @@ final class Supervisor {
     }
 
     /// Блокировка трафика вне VPN действует: режим «весь трафик» и настройка включена.
-    private var guardsTraffic: Bool { desired.active && desired.mode == .tun && desired.killSwitch }
+    private var guardsTraffic: Bool { desired.active && desired.mode == .tun && desired.killSwitchOptIn == true }
 
     /// Пока туннель работает и системный DNS смотрит в него, порт 53 мимо туннеля закрыт. Без туннеля имена
     /// (адреса VPN-серверов) узнаёт системный резолвер — иначе не переподключиться.
@@ -768,7 +773,7 @@ final class Supervisor {
         case .reconnecting(true), .failed: s.healthy = false
         default: break
         }
-        s.killSwitch = desired.killSwitch
+        s.killSwitch = desired.killSwitchOptIn == true
         s.blocking = firewall.isActive && state != .running
         s.log = Log.tail(120)
         if xray != nil, state == .running || state == .reconnecting {

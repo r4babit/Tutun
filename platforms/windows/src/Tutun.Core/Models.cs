@@ -125,7 +125,11 @@ public sealed class AppSettings
 {
     // Подключение
     public ConnectionMode Mode { get; set; } = ConnectionMode.Tun;
-    public bool KillSwitch { get; set; } = true;
+    // Earlier versions wrote killSwitch=true even without a user choice.
+    [JsonPropertyName("killSwitchOptIn")]
+    public bool KillSwitch { get; set; }
+    [JsonPropertyName("killSwitch")]
+    public bool LegacyKillSwitch => KillSwitch;
     public bool AutoSelect { get; set; } = true;
     public string? SelectedServerID { get; set; }
     public string? SelectedCountry { get; set; }

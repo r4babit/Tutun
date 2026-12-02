@@ -18,7 +18,8 @@ public sealed class Supervisor
     {
         public bool Active { get; set; }
         public ConnectionMode Mode { get; set; } = ConnectionMode.Tun;
-        public bool KillSwitch { get; set; } = true;
+        [System.Text.Json.Serialization.JsonPropertyName("killSwitchOptIn")]
+        public bool KillSwitch { get; set; }
         public List<string> ExcludedRoutes { get; set; } = [];
         public string? ServerLabel { get; set; }
         public bool HasHelper { get; set; }

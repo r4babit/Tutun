@@ -216,7 +216,9 @@ public struct ProviderNoises: Codable, Hashable, Sendable {
 public struct AppSettings: Codable, Hashable, Sendable {
     // Подключение
     public var mode: ConnectionMode = .tun
-    public var killSwitch: Bool = true
+    // Keep the old wire field for earlier daemons, but only restore explicit opt-ins.
+    private var killSwitchOptIn = false
+    public var killSwitch = false { didSet { killSwitchOptIn = killSwitch } }
     public var autoSelect: Bool = true
     public var selectedServerID: String?
     /// Выбрана страна целиком (код региона, напр. «SE»): самый быстрый сервер этой страны.
@@ -325,7 +327,9 @@ public struct AppSettings: Codable, Hashable, Sendable {
         self.init()
         let c = try decoder.container(keyedBy: AnyKey.self)
         func v<T: Decodable>(_ k: String, _ cur: T) -> T { (try? c.decodeIfPresent(T.self, forKey: AnyKey(k))) .flatMap { $0 } ?? cur }
-        mode = v("mode", mode); killSwitch = v("killSwitch", killSwitch); autoSelect = v("autoSelect", autoSelect)
+        mode = v("mode", mode); autoSelect = v("autoSelect", autoSelect)
+        killSwitchOptIn = v("killSwitchOptIn", false)
+        killSwitch = killSwitchOptIn
         selectedServerID = v("selectedServerID", selectedServerID); selectedCountry = v("selectedCountry", selectedCountry); favoriteCountries = v("favoriteCountries", favoriteCountries); countryPick = v("countryPick", countryPick); countryPreferFavorites = v("countryPreferFavorites", countryPreferFavorites); lastServerByCountry = v("lastServerByCountry", lastServerByCountry); failover = v("failover", failover)
         chainServerID = v("chainServerID", chainServerID); connectOnLaunch = v("connectOnLaunch", connectOnLaunch)
         launchAtLogin = v("launchAtLogin", launchAtLogin); showInDock = v("showInDock", showInDock)

@@ -202,7 +202,12 @@ public class CoreTests
         Assert.Equal("SE", s.SelectedCountry);
         Assert.NotNull(s.GeoLastUpdate);
         Assert.NotNull(s.ActiveProfileID);
-        Assert.True(s.KillSwitch);   // отсутствующее поле — значение по умолчанию
+        Assert.False(s.KillSwitch);
+        Assert.False(Json.Deserialize<AppSettings>("{\"killSwitch\":true}")!.KillSwitch);
+        s.KillSwitch = true;
+        Assert.True(s.Copy().KillSwitch);
+        s.KillSwitch = false;
+        Assert.False(s.Copy().KillSwitch);
     }
 
     [Fact]

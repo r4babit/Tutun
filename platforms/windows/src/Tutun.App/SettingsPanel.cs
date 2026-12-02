@@ -152,13 +152,24 @@ public sealed class SettingsPanel
     }
     void Note(string text) { var h = Hint(text); h.Margin = new Thickness(0, 4, 0, 4); content.Children.Add(h); }
 
-    void Toggle(string title, Func<AppSettings, bool> get, Action<AppSettings, bool> set, string? hint = null)
+    bool ConfirmKillSwitch() => MessageBox.Show(owner,
+        L.T("Если VPN не подключится или оборвётся, Tutun заблокирует обычный интернет. Это может произойти и после запуска Windows. Чтобы вернуть интернет без VPN, нажмите «Отключить» в Tutun. Включить блокировку?"),
+        L.T("Аварийная блокировка при потере туннеля"), MessageBoxButton.YesNo,
+        MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+
+    void Toggle(string title, Func<AppSettings, bool> get, Action<AppSettings, bool> set, string? hint = null, Func<bool>? confirmEnable = null)
     {
         var label = hint == null ? (UIElement)T(title, 14, wrap: true) : V(2, T(title, 14, wrap: true), Hint(hint));
         var cb = new CheckBox { Content = label, IsChecked = get(m.Settings), Margin = new Thickness(0, 6, 0, 6) };
         cb.Click += (_, _) =>
         {
-            Edit(s => set(s, cb.IsChecked == true));
+            bool enabled = cb.IsChecked == true;
+            if (enabled && confirmEnable != null && !confirmEnable())
+            {
+                cb.IsChecked = false;
+                return;
+            }
+            Edit(s => set(s, enabled));
             if (section == Section.Network) { var offset = scroll.VerticalOffset; Rebuild(); scroll.ScrollToVerticalOffset(offset); }
         };
         content.Children.Add(cb);
@@ -234,7 +245,7 @@ public sealed class SettingsPanel
             "Весь трафик — через виртуальный адаптер (wintun), работает для всех программ. Прокси — только для программ, которые учитывают системный прокси (браузеры).");
 
         Toggle("Аварийная блокировка при потере туннеля", s => s.KillSwitch, (s, v) => s.KillSwitch = v,
-            "Только в режиме «Весь трафик». Служба блокирует интернет (фильтр Windows Filtering Platform), обнаружив падение туннеля, и снимает блокировку, когда он поднимется. Короткий промежуток до обнаружения аварии не защищён. Если сама служба упала, блокировка тоже снимается.");
+            "Только в режиме «Весь трафик». Служба блокирует интернет (фильтр Windows Filtering Platform), обнаружив падение туннеля, и снимает блокировку, когда он поднимется. Короткий промежуток до обнаружения аварии не защищён. Если сама служба упала, блокировка тоже снимается.", ConfirmKillSwitch);
         Toggle("Запасной сервер", s => s.Failover, (s, v) => s.Failover = v, "При ручном выборе сервера служба перейдёт на самый быстрый, если выбранный перестал отвечать.");
         Head("Автопереключение");
         IntField("Проверять связь каждые, с", s => s.ProbeIntervalSec, (s, v) => s.ProbeIntervalSec = v, 10, 300);
@@ -426,7 +437,7 @@ public sealed class SettingsPanel
             {
                 var dlg = new OpenFileDialog { Filter = "Резервная копия Tutun (Windows или Mac app.json)|*.json" };
                 if (dlg.ShowDialog(owner) != true) return;
-                try { m.ImportBackup(dlg.FileName); Rebuild(); } catch (Exception e) { m.Message = "Не прочитать: " + e.Message; }
+                try { m.ImportBackup(dlg.FileName, ConfirmKillSwitch); Rebuild(); } catch (Exception e) { m.Message = "Не прочитать: " + e.Message; }
             }));
         Note("Подходит и app.json с мака: серверы, подписки и настройки переносятся, ID устройства остаётся этим.");
 

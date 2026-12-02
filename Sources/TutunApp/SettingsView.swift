@@ -362,7 +362,9 @@ struct GeneralPane: View {
             }
             Section(tr("Подключение")) {
                 ChoiceMenu(title: tr("Режим"), selection: Binding(get: { m.settings.mode }, set: { v in Task { await m.setMode(v) } }), options: [(tr("Весь трафик мака"), .tun), (tr("Системный прокси"), .proxy)])
-                Toggle(isOn: $m.settings.killSwitch) {
+                Toggle(isOn: Binding(get: { m.settings.killSwitch }, set: { enabled in
+                    if !enabled || m.confirmKillSwitch() { m.settings.killSwitch = enabled }
+                })) {
                     Text(tr("Аварийная блокировка при потере туннеля"))
                     Hint(tr("В режиме всего трафика служба блокирует интернет, обнаружив падение туннеля, до его восстановления. Короткий промежуток до обнаружения аварии не защищён."))
                 }

@@ -501,3 +501,5 @@ VPN не отключится во время обновления. Устано
 Добавляет пакеты в начало соединения. Включайте по рекомендации провайдера VPN.	Bağlantı başında paket ekler. VPN sağlayıcınız önerirse açın.
 Помогает применить правила для сайтов, когда приложению известен только IP-адрес.	Uygulama yalnızca IP adresini bildiğinde site kurallarının uygulanmasına yardımcı olur.
 Устанавливаю базы…	Veritabanları yükleniyor…
+
+Без работающего VPN обычный интернет может стать недоступен, в том числе после перезапуска устройства.	VPN çalışmadığında, cihazı yeniden başlattıktan sonra da internet erişimi kesilebilir.

@@ -23,6 +23,17 @@ fun SettingsSheet(act: MainActivity) {
     val log by VpnState.log.collectAsState()
     val profiles by Repo.profiles.collectAsState()
     val servers by Repo.servers.collectAsState()
+    var showVpnWarning by remember { mutableStateOf(false) }
+    if (showVpnWarning) AlertDialog(
+        onDismissRequest = { showVpnWarning = false },
+        title = { Text(tr("Постоянный VPN и блокировка без VPN")) },
+        text = { Text(tr("Без работающего VPN обычный интернет может стать недоступен, в том числе после перезапуска устройства.")) },
+        confirmButton = { TextButton(onClick = {
+            showVpnWarning = false
+            ctx.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+        }) { Text(tr("Настройки")) } },
+        dismissButton = { TextButton(onClick = { showVpnWarning = false }) { Text(tr("Отмена")) } }
+    )
     var tab by remember { mutableStateOf(0) }
     var apps by remember { mutableStateOf(false) }
     var sites by remember { mutableStateOf(false) }
@@ -120,7 +131,7 @@ fun SettingsSheet(act: MainActivity) {
                         SwitchRow("Mux", s.mux) { v -> Repo.updateSettings { it.copy(mux = v) } }
                         if (s.mux) NumberChoiceRow(tr("Потоков"), s.muxConcurrency, listOf(1,2,4,8,16,32,64,128), 1..128, Int::toString) { v -> Repo.updateSettings { it.copy(muxConcurrency = v) } }
                     } }
-                    item { Card { NavRow(tr("Постоянный VPN и блокировка без VPN"), "Android") { ctx.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) } } }
+                    item { Card { NavRow(tr("Постоянный VPN и блокировка без VPN"), "Android") { showVpnWarning = true } } }
                     item { Hint(tr("В системных настройках выберите Tutun, включите «Постоянный VPN» и при необходимости «Блокировать соединения без VPN». Автозапуск Tutun сам по себе не блокирует утечки. В этой версии IPv6 блокируется Android; подключение работает по IPv4.")) }
                 }
                 3 -> {
