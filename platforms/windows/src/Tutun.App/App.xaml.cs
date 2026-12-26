@@ -12,21 +12,26 @@ public partial class App : Application
     Mutex? single;
     WinForms.NotifyIcon? tray;
     MainWindow? window;
-    TrayPanel? trayPanel;
     async Task ApplyWithProgress(string staged, string target, int pid)
     {
+        L.Load();
         var bar = new System.Windows.Controls.ProgressBar { Height = 8, Maximum = 100, IsIndeterminate = true };
         var stack = new System.Windows.Controls.StackPanel { Margin = new Thickness(18) };
         stack.Children.Add(new System.Windows.Controls.TextBlock { Text = L.T("Устанавливаю…"), Margin = new Thickness(0,0,0,12) });
         stack.Children.Add(bar);
-        var dialog = new Window { Title = "Tutun", Content = stack, Width = 380, SizeToContent = SizeToContent.Height,
+        var dialog = new Window { Title = "Tutun", Content = stack, Width = 380, Background = (System.Windows.Media.Brush)FindResource("Bg"), SizeToContent = SizeToContent.Height,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterScreen };
         var finished = false;
         dialog.Closing += (_, e) => e.Cancel = !finished;
         dialog.Show();
         var progress = new Progress<int>(value => { bar.IsIndeterminate = false; bar.Value = value; });
         var code = 1;
-        try { code = await Task.Run(() => Updater.Apply(staged,target,pid,progress)); }
+        try
+        {
+            code = await Task.Run(() => Updater.Apply(staged, target, pid, progress));
+            if (code != 0)
+                MessageBox.Show(dialog, "Не удалось обновить Tutun. Повторите попытку или запустите установщик.", "Tutun", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
         finally { finished = true; Shutdown(code); }
     }
     static string ActivationPipe => "tutun.app." + WindowsIdentity.GetCurrent().User!.Value;
@@ -35,12 +40,22 @@ public partial class App : Application
     {
         base.OnStartup(e);
         var args = e.Args;
+        if (args.Length == 3 && args[0] == "--finish-update")
+        {
+            Shutdown(Updater.Finish(args[1], args[2]));
+            return;
+        }
+        if (args.Length == 5 && args[0] == "--prepare-update")
+        {
+            Shutdown(Updater.Prepare(args[1], args[2], args[3], int.TryParse(args[4], out var parent) ? parent : 0));
+            return;
+        }
         if (args.Length == 4 && args[0] == "--apply-update")
         {
             _ = ApplyWithProgress(args[1], args[2], int.TryParse(args[3], out var pid) ? pid : 0);
             return;
         }
-        if (args.Length > 0 && args[0] is "--install-service" or "--uninstall-service")
+        if (args.Length > 0 && args[0] is "--setup" or "--repair" or "--uninstall-service")
         {
             Shutdown(Installer.Run(args));
             return;
@@ -99,16 +114,14 @@ public partial class App : Application
         {
             var model = AppModel.Shared;
             toggle.Text = L.T(model.ToggleTitle);
-            toggle.Enabled = !model.Busy && model.ConnectionProgress == null;
+            toggle.Enabled = !model.Busy && !model.IsInitializing && model.DaemonReachable && !model.DaemonOutdated;
         };
         tray.ContextMenuStrip = menu;
-        tray.MouseClick += (_, ev) => { if (ev.Button != WinForms.MouseButtons.Left) return;
-            if (trayPanel is { IsVisible: true }) { trayPanel.Close(); return; }
-            window ??= new MainWindow();
-            trayPanel = new TrayPanel(window, ShowWindow, Quit);
-            trayPanel.Closed += (_, _) => trayPanel = null;
-            trayPanel.Show();
-            trayPanel?.Activate(); };
+        tray.MouseClick += (_, ev) =>
+        {
+            if (ev.Button == WinForms.MouseButtons.Left) ShowWindow();
+        };
+        L.Changed += UpdateTray;
         UpdateTray();
     }
 
@@ -116,9 +129,7 @@ public partial class App : Application
     void UpdateTray()
     {
         if (tray == null) return;
-        var m = AppModel.Shared;
-        var text = "Tutun — " + StatusText.Title(m.Status, m.DaemonReachable) + (m.IsConnected && m.CurrentCountryName is { } c ? ": " + c : "");
-        if (text.Length > 63) text = text[..63];
+        var text = StatusText.Tray(AppModel.Shared);
         if (text != lastTrayText) { tray.Text = text; lastTrayText = text; }
     }
 

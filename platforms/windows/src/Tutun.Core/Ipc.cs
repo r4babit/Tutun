@@ -30,7 +30,7 @@ public sealed class DaemonRequest
 
 public sealed class DaemonStatus
 {
-    public const string DaemonVersion = "1.14-win";
+    public const string DaemonVersion = "1.16-win";
 
     public GeoUpdateProgress? GeoUpdate { get; set; }
     public long Revision { get; set; }
@@ -63,7 +63,7 @@ public sealed record GeoUpdateProgress(string File, string Stage, long Downloade
 /// Обмен со службой через именованный канал: одна строка JSON туда, одна обратно.
 public static class Ipc
 {
-    public sealed class NotRunningException() : Exception("Служба Tutun не запущена");
+    public sealed class NotRunningException() : Exception("Не удалось запустить Tutun. Повторите попытку.");
 
     public static async Task<DaemonStatus> SendAsync(DaemonRequest request, TimeSpan timeout, CancellationToken ct = default)
     {
@@ -73,28 +73,29 @@ public static class Ipc
                                                          System.Security.Principal.TokenImpersonationLevel.Identification);
         try { await pipe.ConnectAsync((int)Math.Min(timeout.TotalMilliseconds, 3000), cts.Token); }
         catch (TimeoutException) { throw new NotRunningException(); }
-        catch (UnauthorizedAccessException) { throw new IOException("Нет доступа к службе Tutun: она установлена для другого пользователя"); }
+        catch (UnauthorizedAccessException) { throw new IOException("Tutun установлен для другого пользователя Windows"); }
         var payload = Encoding.UTF8.GetBytes(Json.Serialize(request) + "\n");
         await pipe.WriteAsync(payload, cts.Token);
         await pipe.FlushAsync(cts.Token);
         var line = await ReadLineAsync(pipe, cts.Token);
-        return Json.Deserialize<DaemonStatus>(line) ?? throw new IOException("Пустой ответ службы");
+        return Json.Deserialize<DaemonStatus>(line) ?? throw new IOException("Пустой ответ Tutun");
     }
 
     public static async Task<byte[]> ReadLineAsync(Stream s, CancellationToken ct, int limit = 8 << 20)
     {
-        var ms = new MemoryStream();
+        using var ms = new MemoryStream();
         var buf = new byte[65536];
-        while (ms.Length < limit)
+        while (true)
         {
             var n = await s.ReadAsync(buf, ct);
-            if (n == 0) break;
+            if (n == 0) throw new EndOfStreamException("Сообщение Tutun оборвалось");
             var nl = Array.IndexOf(buf, (byte)'\n', 0, n);
-            if (nl >= 0) { ms.Write(buf, 0, nl); return ms.ToArray(); }
-            ms.Write(buf, 0, n);
+            var count = nl < 0 ? n : nl;
+            if (ms.Length + count > limit) throw new InvalidDataException("Слишком большое сообщение Tutun");
+            ms.Write(buf, 0, count);
+            if (nl >= 0) return ms.ToArray();
         }
-        if (ms.Length == 0) throw new IOException("пустой ответ");
-        return ms.ToArray();
+
     }
 }
 

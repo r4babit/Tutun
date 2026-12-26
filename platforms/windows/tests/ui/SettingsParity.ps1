@@ -42,10 +42,13 @@ if (!$app) { throw 'Откройте главное окно Tutun' }
 $window = Find-Window 'Tutun'
 if (!(Find-Label $window 'О Tutun')) { Press $window 'Настройки' }
 Press $window 'О Tutun'
-foreach ($label in 'Проверить обновления','Служба','Состояние','Перезапусков ядра','Переустановить службу','Удалить службу','Сохранить диагностический отчёт…','Проект') {
+foreach ($label in 'Проверить обновления','Диагностика','Сохранить диагностический отчёт…','Проект') {
     Test-Label $window $label
 }
-'ABOUT_SERVICE_OK'
+foreach ($label in 'Служба','Перезапусков ядра','Установить службу','Обновить службу','Переустановить службу','Удалить службу','Восстановить Tutun') {
+    Test-Label $window $label $false
+}
+'ABOUT_DIAGNOSTICS_OK'
 Press $window 'Ещё'
 Test-Label $window 'Переустановить службу' $false
 foreach ($label in 'Соединения','Статистика','Журнал') {

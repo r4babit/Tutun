@@ -63,10 +63,27 @@ public static class SystemIntegration
         ("Surfshark", "Surfshark"), ("ProtonVPN", "Proton VPN"), ("nekoray", "NekoRay"), ("Throne", "Throne"), ("INCY", "INCY"),
     ];
 
-    public static List<string> Conflicts()
+    public static List<(string Name, int Pid)> Conflicts()
     {
-        var names = Process.GetProcesses().Select(p => { try { return p.ProcessName; } catch { return ""; } }).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return Known.Where(k => names.Contains(k.Process)).Select(k => k.Name).ToList();
+        using var current = Process.GetCurrentProcess();
+        int session = current.SessionId;
+        var found = new List<(string, int)>();
+        foreach (var process in Process.GetProcesses())
+        {
+            using (process)
+            {
+                try
+                {
+                    var name = process.ProcessName;
+                    foreach (var app in Known)
+                        if (app.Process.Equals(name, StringComparison.OrdinalIgnoreCase) && process.SessionId == session)
+                            found.Add((app.Name, process.Id));
+                }
+                catch (InvalidOperationException) { } // Process exited during enumeration.
+                catch (System.ComponentModel.Win32Exception) { }
+            }
+        }
+        return found;
     }
 
     /// Внешний IP и страна (через VPN — по socks-порту службы).

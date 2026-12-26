@@ -7,7 +7,11 @@
     <TutunDir Condition="'$(TutunDir)' == ''">$(ProgramW6432)\Tutun</TutunDir>
   </PropertyGroup>
   <ItemGroup>
+    <Resource Include="..\..\..\src\Tutun.App\Assets\flags\*.png">
+      <LogicalName>Assets/flags/%(Filename)%(Extension)</LogicalName>
+    </Resource>
     <Resource Include="..\..\..\src\Tutun.App\Assets\tutun.ico" Link="Assets\tutun.ico" />
+    <Resource Include="..\..\..\src\Tutun.App\Assets\tutun256.png" Link="Assets\tutun256.png" />
     <Reference Include="Tutun" HintPath="$(TutunDir)\Tutun.dll" Private="false" />
     <Reference Include="Tutun.Core" HintPath="$(TutunDir)\Tutun.Core.dll" Private="false" />
   </ItemGroup>

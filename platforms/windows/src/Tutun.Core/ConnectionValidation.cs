@@ -22,7 +22,7 @@ public static class ConnectionValidation
             .Concat(p?.DirectSites ?? []).Concat(p?.ProxySites ?? []).Concat(p?.BlockSites ?? [])
             .Concat(p?.DirectIPs ?? []).Concat(p?.ProxyIPs ?? []).Concat(p?.BlockIPs ?? []);
         if (ruleLists.Any(r => r.Trim().StartsWith("ext:", StringComparison.OrdinalIgnoreCase)))
-            throw new ValidationException("Внешние файлы правил недопустимы в конфиге службы");
+            throw new ValidationException("Tutun не поддерживает внешние файлы правил");
         if (s.ProbeIntervalSec is < 10 or > 300 || s.HealthFailLimit is < 1 or > 10 || s.TestTimeout is < 2 or > 30
             || s.MuxConcurrency is < 1 or > 128 || !HttpURL(s.TestURL) || s.LogLevel is not ("debug" or "info" or "warning" or "error" or "none"))
             throw new ValidationException("Недопустимые параметры подключения");

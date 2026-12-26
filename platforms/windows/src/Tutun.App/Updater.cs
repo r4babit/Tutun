@@ -19,7 +19,7 @@ public static class Updater
     public const string ReleasesPage = RepoPage + "/releases";
     const string Api = "https://api.github.com/repos/" + Repo + "/releases/latest";
     const string ZipName = "Tutun-Windows-x64.zip";
-    public const string VpnStaysNote = "VPN не отключится: подключение держит служба, пока обновляется приложение.";
+    public const string UpdateNote = "При обновлении VPN может ненадолго отключиться. Tutun восстановит подключение автоматически.";
 
     public static string CurrentVersion
     {
@@ -45,7 +45,7 @@ public static class Updater
 
     static HttpClient Http(TimeSpan timeout)
     {
-        var h = new HttpClient { Timeout = timeout };
+        var h = new HttpClient { Timeout = timeout, MaxResponseContentBufferSize = 4 * 1024 * 1024 };
         h.DefaultRequestHeaders.UserAgent.ParseAdd($"Tutun/{CurrentVersion}");
         return h;
     }
@@ -104,10 +104,7 @@ public static class Updater
     /// Скачать, проверить и передать замену отдельному процессу. Возвращает текст ошибки или null (приложение закроется).
     public static async Task<string?> InstallAsync(UpdateInfo u, IProgress<(string Stage, int? Percent)> progress)
     {
-        // Решение пользователя (08.11.2026, все платформы): обновляться и без сертификата.
-        // Установленная сборка подписана — новая обязана быть того же издателя. Без подписи защищают
-        // контрольная сумма из выпуска (от битого файла, но не от взлома аккаунта GitHub), проверка версии и целостность подписи, если она есть.
-        var mine = Signer(Environment.ProcessPath!);
+        if (!Installer.InstalledPath(AppContext.BaseDirectory)) return "Запустите установщик Tutun для Windows.";
         if (u.ShaUrl == null) return "В выпуске нет контрольной суммы — установка отменена.";
         var dir = Directory.CreateTempSubdirectory("tutun-update-").FullName;
         try
@@ -128,6 +125,8 @@ public static class Updater
                 int count;
                 while ((count = await input.ReadAsync(buffer, timeout.Token)) > 0)
                 {
+                    if (received + count > 512L * 1024 * 1024)
+                        throw new InvalidDataException("Архив обновления превышает 512 МБ");
                     await output.WriteAsync(buffer.AsMemory(0, count), timeout.Token);
                     received += count;
                     if (length is > 0 && (int)Math.Min(100, received * 100 / length.Value) is var percent && percent != previous)
@@ -139,7 +138,8 @@ public static class Updater
             }
             progress.Report(("Проверяю…", 100));
             var archive = await File.ReadAllBytesAsync(zipPath);
-            VerifyReleaseSignature(archive, await http.GetStringAsync(u.SignatureUrl));
+            var signature = (await http.GetStringAsync(u.SignatureUrl)).Trim();
+            VerifyReleaseSignature(archive, signature);
 
             var expected = (await http.GetStringAsync(u.ShaUrl)).Trim().Split(' ', '\t', '\n')[0].ToLowerInvariant();
             await using (var fs = File.OpenRead(zipPath))
@@ -147,85 +147,148 @@ public static class Updater
                 var actual = Convert.ToHexStringLower(await SHA256.HashDataAsync(fs));
                 if (actual != expected) return "Контрольная сумма архива не совпала — установка отменена.";
             }
-            progress.Report(("Проверяю…", 100));
-            var staged = Path.Combine(dir, "Tutun");
-            await Task.Run(() => ZipFile.ExtractToDirectory(zipPath, staged));
-            // Архив может содержать папку Tutun внутри.
-            if (!File.Exists(Path.Combine(staged, "Tutun.exe")) && Directory.GetDirectories(staged).FirstOrDefault(d => File.Exists(Path.Combine(d, "Tutun.exe"))) is { } inner)
-                staged = inner;
-            var exe = Path.Combine(staged, "Tutun.exe");
-            if (!File.Exists(exe) || !File.Exists(Path.Combine(staged, "Tutun.Service.exe")))
-                return "В архиве нет Tutun — установка отменена.";
-            var fv = FileVersionInfo.GetVersionInfo(exe);
-            if (Compare($"{fv.FileMajorPart}.{fv.FileMinorPart}.{fv.FileBuildPart}", u.Version) != 0)
-                return "Версия в архиве не совпадает с выпуском — установка отменена.";
-            foreach (var f in new[] { exe, Path.Combine(staged, "Tutun.Service.exe") })
-            {
-                var trust = VerifyCode(f);
-                if (trust != 0 && trust != TRUST_E_NOSIGNATURE) return "Подпись новой версии повреждена — установка отменена.";
-                if (mine != null)
-                {
-                    var s = Signer(f);
-                    if (s == null || s.Thumbprint != mine.Thumbprint) return "Подпись новой версии не совпадает с текущей — установка отменена.";
-                }
-            }
+            // Повышаем права один раз для уже установленного Tutun. Временный ZIP
+            // заново проверяется в этом процессе до извлечения исполняемых файлов.
             progress.Report(("Устанавливаю…", 100));
-            // Замену делает новая версия отдельным процессом с правами администратора после выхода этого окна.
-            var psi = new ProcessStartInfo(exe)
+            var psi = new ProcessStartInfo(Environment.ProcessPath!)
             {
                 UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden,
-                Arguments = $"--apply-update \"{staged}\" \"{Path.GetDirectoryName(Environment.ProcessPath)}\" {Environment.ProcessId}",
+                ArgumentList = { "--prepare-update", zipPath, signature, u.Version, Environment.ProcessId.ToString() }
             };
-            try { Process.Start(psi); }
-            catch (System.ComponentModel.Win32Exception) { return "Установка отменена: нужны права администратора."; }
-            return null;
+            using var helper = Process.Start(psi)!;
+            await helper.WaitForExitAsync();
+            return helper.ExitCode == 0 ? null : "Не удалось подготовить обновление Tutun. Повторите попытку.";
         }
+        catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
+        { return "Установка отменена: нужны права администратора"; }
         catch (Exception e) { return "Не удалось установить обновление: " + e.Message; }
+        finally { TryRemove(dir); }
     }
 
-    /// Выполняется новой версией с правами администратора: ждёт выхода старого окна, заменяет файлы,
-    /// при ошибке возвращает старые, запускает окно от имени пользователя. Службу не трогает:
-    /// её файлы, занятые работающей службой, переименовываются, а сама служба обновляется кнопкой «Обновить службу».
-    public static int Apply(string staged, string target, int oldPid, IProgress<int>? progress = null)
+    static void CheckPackage(string root, string version)
     {
-        try { Process.GetProcessById(oldPid).WaitForExit(30000); } catch { }
-        var moved = new List<(string from, string to)>();
-        var created = new List<string>();
-        try
+        PackageInstall.Validate(root);
+        using var mine = Signer(Path.Combine(Installer.ProgramFilesDir, "Tutun.exe"));
+        foreach (var name in new[] { "Tutun.exe", "Tutun.Service.exe" })
         {
-            var files = Directory.GetFiles(staged, "*", SearchOption.AllDirectories);
-            int completed = 0;
-            foreach (var src in files)
+            var file = Path.Combine(root, name);
+            var fv = FileVersionInfo.GetVersionInfo(file);
+            if (Compare($"{fv.FileMajorPart}.{fv.FileMinorPart}.{fv.FileBuildPart}", version) != 0)
+                throw new InvalidDataException("Версия в архиве не совпадает с выпуском");
+            var trust = VerifyCode(file);
+            if (trust != 0 && trust != TRUST_E_NOSIGNATURE)
+                throw new InvalidDataException("Подпись новой версии повреждена");
+            if (mine != null)
             {
-                var rel = Path.GetRelativePath(staged, src);
-                // Папку службы обновляет только кнопка «Обновить службу».
-                if (rel.StartsWith("service" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
-                if (rel.StartsWith("bin" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                    rel = Path.Combine("cores", rel[4..]);
-                var dst = Path.Combine(target, rel);
-                Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
-                if (File.Exists(dst))
-                {
-                    var old = dst + ".old";
-                    if (File.Exists(old)) File.Delete(old);
-                    File.Move(dst, old);   // переименование работает и для файлов, занятых службой
-                    moved.Add((old, dst));
-                }
-                else created.Add(dst);
-                File.Copy(src, dst);
-                progress?.Report(++completed * 100 / files.Length);
+                using var signer = Signer(file);
+                if (signer == null || signer.Thumbprint != mine.Thumbprint)
+                    throw new InvalidDataException("Изменился издатель Tutun");
             }
         }
-        catch
+    }
+
+    internal static int Prepare(string zip, string signature, string version, int pid)
+    {
+        if (!Installer.InstalledPath(AppContext.BaseDirectory) || pid <= 0 ||
+            Compare(version, CurrentVersion) <= 0 || !Version.TryParse(version, out _)) return 1;
+        var stage = Path.Combine(Installer.ProgramFilesDir, ".update-" + Guid.NewGuid().ToString("N"));
+        try
         {
-            foreach (var dst in created.AsEnumerable().Reverse()) { try { File.Delete(dst); } catch { } }
-            foreach (var (old, dst) in moved.AsEnumerable().Reverse()) { try { File.Move(old, dst, true); } catch { } }
-            Process.Start("explorer.exe", $"\"{Path.Combine(target, "Tutun.exe")}\"");
-            return 1;
+            byte[] data;
+            using (var stream = File.OpenRead(zip))
+            {
+                if (stream.Length is 0 or > 512L * 1024 * 1024) throw new InvalidDataException("Размер пакета Tutun");
+                data = new byte[stream.Length];
+                stream.ReadExactly(data);
+            }
+            VerifyReleaseSignature(data, signature);
+            // Извлекаем именно проверенные байты в защищённый каталог Program Files.
+            ZipFile.ExtractToDirectory(new MemoryStream(data, writable: false), stage);
+            var root = File.Exists(Path.Combine(stage, "Tutun.exe")) ? stage : Path.Combine(stage, "Tutun");
+            CheckPackage(root, version);
+            using var child = Process.Start(new ProcessStartInfo(Path.Combine(root, "Tutun.exe"))
+            {
+                UseShellExecute = false, WorkingDirectory = root,
+                ArgumentList = { "--apply-update", root, Installer.ProgramFilesDir, pid.ToString() }
+            }) ?? throw new IOException("Не удалось запустить обновление Tutun");
+            return 0;
         }
-        // Окно — от имени пользователя, не администратора.
-        Process.Start("explorer.exe", $"\"{Path.Combine(target, "Tutun.exe")}\"");
-        return 0;
+        catch (Exception e) { Installer.LogError(e); TryRemove(stage); return 1; }
+    }
+
+    static void TryRemove(string path)
+    {
+        try { if (Directory.Exists(path)) Directory.Delete(path, true); } catch (Exception e) { Trace.WriteLine(e); }
+    }
+
+    // Файлы запущенного установщика освобождаются только после выхода процесса.
+    // Принимаем только идентификатор каталога обновления внутри Program Files\Tutun.
+    internal static int Finish(string token, string caller)
+    {
+        if (!Installer.InstalledPath(AppContext.BaseDirectory) || !Guid.TryParseExact(token, "N", out var id)
+            || !int.TryParse(caller, out var pid) || pid <= 0 || pid == Environment.ProcessId) return 1;
+        var stage = Path.Combine(Installer.ProgramFilesDir, ".update-" + id.ToString("N"));
+        try
+        {
+            try
+            {
+                using var process = Process.GetProcessById(pid);
+                if (!process.WaitForExit(60000)) return 1;
+            }
+            catch (ArgumentException) { }
+            if (!Directory.Exists(stage)) return 0;
+            PackageInstall.CheckPath(stage);
+            Directory.Delete(stage, true);
+            return 0;
+        }
+        catch (Exception e) { Installer.LogError(e); return 1; }
+    }
+
+    static void ScheduleCleanup(string root)
+    {
+        var stage = new DirectoryInfo(root);
+        if (stage.Name.Equals("Tutun", StringComparison.OrdinalIgnoreCase)) stage = stage.Parent!;
+        if (stage?.Parent == null || !Installer.InstalledPath(stage.Parent.FullName) ||
+            !stage.Name.StartsWith(".update-", StringComparison.Ordinal) || !Guid.TryParseExact(stage.Name[8..], "N", out _)) return;
+        Process.Start(new ProcessStartInfo(Path.Combine(Installer.ProgramFilesDir, "Tutun.exe"))
+        {
+            UseShellExecute = false, WorkingDirectory = Installer.ProgramFilesDir,
+            ArgumentList = { "--finish-update", stage.Name[8..], Environment.ProcessId.ToString() }
+        })?.Dispose();
+    }
+
+    // Четыре аргумента --apply-update сохраняют переход со старых выпусков.
+    public static int Apply(string staged, string target, int oldPid, IProgress<int>? progress = null)
+    {
+        if (!Installer.InstalledPath(target) || oldPid <= 0 || oldPid == Environment.ProcessId ||
+            !string.Equals(Path.GetFullPath(staged), Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory),
+                StringComparison.OrdinalIgnoreCase) || Installer.InstalledPath(staged)) return 1;
+        try
+        {
+            try
+            {
+                using var old = Process.GetProcessById(oldPid);
+                if (!old.WaitForExit(30000)) throw new TimeoutException("Закройте Tutun перед обновлением");
+            }
+            catch (ArgumentException) { } // Окно уже закрылось.
+            CheckPackage(staged, CurrentVersion);
+            Installer.Deploy(staged, progress);
+            try { ScheduleCleanup(staged); } catch (Exception e) { Installer.LogError(e); }
+            return 0;
+        }
+        catch (Exception e) { Installer.LogError(e); return 1; }
+        finally
+        {
+            try
+            {
+                // Возвращаем интерфейс в интерактивный сеанс без повышенных прав.
+                Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"))
+                {
+                    UseShellExecute = false, ArgumentList = { Path.Combine(Installer.ProgramFilesDir, "Tutun.exe") }
+                })?.Dispose();
+            }
+            catch (Exception e) { Installer.LogError(e); }
+        }
     }
 
     const int TRUST_E_NOSIGNATURE = unchecked((int)0x800B0100);

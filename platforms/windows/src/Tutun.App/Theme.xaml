@@ -9,8 +9,8 @@
     <SolidColorBrush x:Key="Card" Color="#181C26" />
     <SolidColorBrush x:Key="Line" Color="#252B39" />
     <SolidColorBrush x:Key="Text" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="Text2" Color="#8B93A7" />
-    <SolidColorBrush x:Key="Text3" Color="#6B7387" />
+    <SolidColorBrush x:Key="Text2" Color="#B1BCD0" />
+    <SolidColorBrush x:Key="Text3" Color="#9AA6BC" />
     <SolidColorBrush x:Key="Selected" Color="#1A2A26" />
     <SolidColorBrush x:Key="On" Color="#1FB58F" />
     <SolidColorBrush x:Key="Busy" Color="#F2A33A" />
@@ -28,12 +28,21 @@
     </Style>
 
     <!-- Плоская кнопка без рамки: строки списка, иконки -->
+    <Style x:Key="FocusRing">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Margin="1" CornerRadius="8" BorderBrush="#71E6C7" BorderThickness="2" IsHitTestVisible="False"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style x:Key="Flat" TargetType="Button">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Foreground" Value="{StaticResource Text}" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="Template">
             <Setter.Value>
@@ -44,6 +53,10 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="b" Property="Background" Value="{StaticResource Hover}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="b" Property="Background" Value="#35495A"/>
+                            <Setter TargetName="b" Property="Opacity" Value="0.82"/>
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="b" Property="Opacity" Value="0.45" />
@@ -66,6 +79,10 @@
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="b" Property="Background" Value="#14FFFFFF" />
                         </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="b" Property="Background" Value="#35495A"/>
+                            <Setter TargetName="b" Property="Opacity" Value="0.82"/>
+                        </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="b" Property="Opacity" Value="0.45" />
                         </Trigger>
@@ -85,7 +102,7 @@
         <Setter Property="Padding" Value="12,0" />
         <Setter Property="MinHeight" Value="34" />
         <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
@@ -120,7 +137,7 @@
         <Setter Property="FontWeight" Value="Bold" />
         <Setter Property="Height" Value="52" />
         <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
@@ -170,7 +187,7 @@
     <Style TargetType="CheckBox">
         <Setter Property="Foreground" Value="{StaticResource Text}" />
         <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="CheckBox">
@@ -203,7 +220,7 @@
         <Setter Property="Foreground" Value="{StaticResource Text2}" />
         <Setter Property="FontSize" Value="12" />
         <Setter Property="Cursor" Value="Hand" />
-        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
@@ -286,18 +303,72 @@
         </Style.Triggers>
     </Style>
 
+    <Style x:Key="MenuDivider" TargetType="Separator">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Separator">
+                    <Border Margin="8,5" Height="1" Background="#354052"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style TargetType="ContextMenu">
-        <Setter Property="Background" Value="{StaticResource Card}" />
-        <Setter Property="Foreground" Value="{StaticResource Text}" />
-        <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+        <Setter Property="OverridesDefaultStyle" Value="True"/>
+        <Setter Property="MinWidth" Value="224"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContextMenu">
+                    <Border Background="#1B2130" BorderBrush="#39465A" BorderThickness="1" CornerRadius="12" Padding="5">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                        </ScrollViewer>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
     <Style TargetType="MenuItem">
-        <Setter Property="Foreground" Value="{StaticResource Text}" />
-        <Setter Property="Background" Value="{StaticResource Card}" />
+        <Setter Property="OverridesDefaultStyle" Value="True"/>
+        <Setter Property="Foreground" Value="{StaticResource Text}"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Border x:Name="tile" Background="Transparent" CornerRadius="7" Padding="12,7" MinHeight="32">
+                        <DockPanel>
+                            <Path x:Name="mark" DockPanel.Dock="Right" Margin="18,0,1,0" VerticalAlignment="Center"
+                                Data="M 1,6 L 5,10 L 13,1" Stroke="#60DBBA" StrokeThickness="2" Visibility="Hidden"/>
+                            <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="mark" Property="Visibility" Value="Visible"/>
+                            <Setter Property="Foreground" Value="#60DBBA"/>
+                            <Setter TargetName="tile" Property="Background" Value="#183832"/>
+                        </Trigger>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="tile" Property="Background" Value="#303D51"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="tile" Property="Opacity" Value=".95"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
     <Style TargetType="ToolTip">
-        <Setter Property="Background" Value="{StaticResource Card}" />
-        <Setter Property="Foreground" Value="{StaticResource Text}" />
-        <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+        <Setter Property="Placement" Value="Top"/>
+        <Setter Property="VerticalOffset" Value="-5"/>
+        <Setter Property="Foreground" Value="{StaticResource Text}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToolTip">
+                    <Border Background="#222B3A" BorderBrush="#41506A" BorderThickness="1" CornerRadius="8" Padding="10,6">
+                        <TextBlock Text="{TemplateBinding Content}" TextWrapping="Wrap" MaxWidth="300"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 </ResourceDictionary>

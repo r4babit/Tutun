@@ -2,7 +2,7 @@ using System.Net;
 
 namespace Tutun.Core;
 
-public sealed class SubscriptionException(string message) : Exception(message);
+public class SubscriptionException(string message) : Exception(message);
 
 public sealed record SubscriptionResult(List<Server> Servers, List<RoutingProfile> Profiles, List<string> Skipped, Subscription Meta);
 
@@ -12,8 +12,32 @@ public static class SubscriptionFetcher
 {
     public const string DefaultUserAgent = "Tutun/2.0 (Windows)";
 
+    // Separate local grants even for two tokens at the same provider. Never store the URL in UI preferences.
+    public static string PermissionKey(Subscription sub) => Convert.ToHexStringLower(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{sub.Id:N}|{sub.Url.Trim()}")));
+
+    sealed class DeviceRequired(string host) : SubscriptionException("Провайдер требует ID устройства. Обновите подписку вручную, чтобы разрешить отправку.")
+    {
+        public string Host => host;
+    }
+
     /// Скачивает подписку. Заголовки устройства нужны панелям с лимитом устройств (Remnawave и т.п.).
-    public static async Task<SubscriptionResult> FetchAsync(Subscription sub, FetchOptions o, CancellationToken ct = default)
+    public static async Task<SubscriptionResult> FetchAsync(Subscription sub, FetchOptions o, CancellationToken ct = default,
+        Func<string, bool>? confirmDevice = null, HttpMessageHandler? transport = null)
+    {
+        var request = sub.Copy();
+        try { return await FetchOnceAsync(request, o, ct, transport); }
+        catch (DeviceRequired e) when (confirmDevice != null && !o.SendHWID)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!confirmDevice(e.Host))
+                throw new SubscriptionException("ID устройства не отправлен. Для повторного запроса обновите подписку вручную.");
+            ct.ThrowIfCancellationRequested();
+            return await FetchOnceAsync(request, o with { SendHWID = true }, ct, transport);
+        }
+    }
+
+    static async Task<SubscriptionResult> FetchOnceAsync(Subscription sub, FetchOptions o, CancellationToken ct, HttpMessageHandler? transport)
     {
         // По умолчанию только HTTPS: в ссылке и ответе — ключи серверов. http — только если пользователь разрешил в настройках.
         if (!Uri.TryCreate(sub.Url.Trim(), UriKind.Absolute, out var url) || (url.Scheme != Uri.UriSchemeHttps && url.Scheme != Uri.UriSchemeHttp))
@@ -21,9 +45,9 @@ public static class SubscriptionFetcher
         if (url.Scheme == Uri.UriSchemeHttp && !o.AllowHttp)
             throw new SubscriptionException("Подписка по http:// не защищена: ключи серверов видны в сети. Ссылка должна начинаться с https:// — или включите «Разрешить подписки по http» в настройках.");
         // Переадресацию обрабатываем сами: на чужой адрес данные устройства не уходят.
-        using var handler = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All, AllowAutoRedirect = false, UseCookies = false };
-        using var http = new HttpClient(handler) { Timeout = o.Timeout };
-        var sendDevice = o.SendHWID && url.Scheme == Uri.UriSchemeHttps;
+        var handler = transport ?? new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All, AllowAutoRedirect = false, UseCookies = false };
+        using var http = new HttpClient(handler, disposeHandler: transport == null) { Timeout = o.Timeout, MaxResponseContentBufferSize = 16 * 1024 * 1024 };
+        var sameOriginHttps = url.Scheme == Uri.UriSchemeHttps;
         HttpResponseMessage? resp = null;
         try
         {
@@ -32,7 +56,7 @@ public static class SubscriptionFetcher
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 req.Headers.TryAddWithoutValidation("User-Agent", string.IsNullOrWhiteSpace(o.UserAgent) ? DefaultUserAgent : o.UserAgent);
                 // По открытому http ID устройства не отправляется никогда.
-                if (sendDevice)
+                if (sameOriginHttps && o.SendHWID)
                 {
                     var v = Environment.OSVersion.Version;
                     req.Headers.TryAddWithoutValidation("X-HWID", o.Hwid);
@@ -49,24 +73,32 @@ public static class SubscriptionFetcher
                 if (next.Scheme == Uri.UriSchemeHttp && !o.AllowHttp) throw new SubscriptionException("Подписка переадресует на небезопасный http:// — это можно разрешить в настройках.");
                 if (next.Scheme != Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttp) throw new SubscriptionException("Неверная переадресация подписки");
                 resp.Dispose(); resp = null;
-                sendDevice &= next.Scheme == Uri.UriSchemeHttps && Uri.Compare(next, url, UriComponents.SchemeAndServer,
+                sameOriginHttps &= next.Scheme == Uri.UriSchemeHttps && Uri.Compare(next, url, UriComponents.SchemeAndServer,
                     UriFormat.UriEscaped, StringComparison.OrdinalIgnoreCase) == 0;
                 url = next;
             }
         }
-        catch (TaskCanceledException) { throw new SubscriptionException("Сервер подписки не ответил вовремя"); }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new SubscriptionException("Сервер подписки не ответил вовремя"); }
         catch (HttpRequestException e) { throw new SubscriptionException("Не удалось скачать подписку: " + e.Message); }
+        catch { resp?.Dispose(); throw; }
         using var _ = resp;
         if (resp == null) throw new SubscriptionException("Пустой ответ сервера подписки");
-        if (!resp.IsSuccessStatusCode) throw new SubscriptionException($"Сервер подписки ответил ошибкой {(int)resp.StatusCode}");
         string? H(string name) =>
             resp.Headers.TryGetValues(name, out var v) ? v.FirstOrDefault()
             : resp.Content.Headers.TryGetValues(name, out var c) ? c.FirstOrDefault() : null;
 
-        if (H("x-hwid-max-devices-reached") == "true")
+        bool Flag(string name) => H(name)?.Trim() is { } v && (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase));
+        if (Flag("x-hwid-max-devices-reached"))
             throw new SubscriptionException("Провайдер: превышен лимит устройств. Удалите старое устройство в кабинете/боте провайдера и обновите подписку.");
-        if (H("x-hwid-not-supported") == "true")
-            throw new SubscriptionException("Провайдер не выдал серверы этому устройству (включите «Отправлять ID устройства»).");
+        if (Flag("x-hwid-not-supported") || (Flag("x-hwid-required") && (!sameOriginHttps || !o.SendHWID || !resp.IsSuccessStatusCode)))
+        {
+            if (!sameOriginHttps)
+                throw new SubscriptionException("Для отправки ID устройства нужна прямая HTTPS-ссылка провайдера.");
+            if (o.SendHWID)
+                throw new SubscriptionException("Провайдер отклонил отправленный ID устройства.");
+            throw new DeviceRequired(url.IdnHost + (url.IsDefaultPort ? "" : ":" + url.Port));
+        }
+        if (!resp.IsSuccessStatusCode) throw new SubscriptionException($"Сервер подписки ответил ошибкой {(int)resp.StatusCode}");
 
         var meta = sub.Copy();
         if (H("subscription-userinfo") is { } info)
@@ -80,7 +112,7 @@ public static class SubscriptionFetcher
                     case "upload": meta.Upload = n; break;
                     case "download": meta.Download = n; break;
                     case "total": meta.Total = n; break;
-                    case "expire": meta.Expire = n > 0 ? DateTimeOffset.FromUnixTimeSeconds(n) : null; break;
+                    case "expire": meta.Expire = n is > 0 and <= 253402300799 ? DateTimeOffset.FromUnixTimeSeconds(n) : null; break;
                 }
             }
         }

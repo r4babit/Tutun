@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.ServiceProcess;
@@ -6,224 +7,164 @@ using Tutun.Core;
 
 namespace Tutun.App;
 
-/// Установка службы. Запускается отдельным процессом с правами администратора:
-/// Tutun.exe --install-service &lt;SID владельца&gt; / --uninstall-service.
 public static class Installer
 {
     public static string ProgramFilesDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tutun");
+    internal static bool InstalledPath(string path) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), ProgramFilesDir, StringComparison.OrdinalIgnoreCase);
 
-    /// Из окна: запросить права администратора и выполнить установку. Возвращает текст ошибки или null.
-    public static async Task<string?> RunElevatedAsync(bool install)
+    public static async Task<string?> RepairAsync()
     {
-        var sid = WindowsIdentity.GetCurrent().User!.Value;
-        var psi = new ProcessStartInfo(Environment.ProcessPath!)
-        {
-            UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden,
-            Arguments = install ? $"--install-service {sid}" : "--uninstall-service",
-        };
+        if (!InstalledPath(AppContext.BaseDirectory)) return "Запустите установщик Tutun для Windows.";
         try
         {
-            using var p = Process.Start(psi)!;
+            using var user = WindowsIdentity.GetCurrent();
+            if (File.Exists(Paths.OwnerFile) && File.ReadAllText(Paths.OwnerFile).Trim() != user.User?.Value)
+                return "Tutun установлен для другого пользователя Windows";
+            using var p = Process.Start(new ProcessStartInfo(Path.Combine(ProgramFilesDir, "Tutun.exe"), "--repair")
+            {
+                UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden
+            })!;
             await p.WaitForExitAsync();
-            if (p.ExitCode == 0) return null;
-            var log = Path.Combine(Path.GetTempPath(), "tutun-install.log");
-            return File.Exists(log) ? File.ReadAllText(log).Trim() : $"Установщик завершился с кодом {p.ExitCode}";
+            return p.ExitCode == 0 ? null : "Не удалось запустить Tutun. Повторите попытку.";
         }
-        catch (System.ComponentModel.Win32Exception) { return "Установка отменена: нужны права администратора"; }
+        catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223)
+        {
+            return "Установка отменена: нужны права администратора";
+        }
+        catch (UnauthorizedAccessException) { return "Tutun установлен для другого пользователя Windows"; }
     }
 
-    /// Выполняется в процессе с правами администратора.
     public static int Run(string[] args)
     {
-        var log = Path.Combine(Path.GetTempPath(), "tutun-install.log");
         try
         {
-            File.Delete(log);
-            if (args[0] == "--install-service") Install(new SecurityIdentifier(args[1]));
-            else Uninstall();
+            var root = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+            if (args is ["--setup"] && Path.GetFileName(root).StartsWith(".setup-", StringComparison.OrdinalIgnoreCase)
+                && InstalledPath(Path.GetDirectoryName(root)!))
+                Deploy(root);
+            else if (args is ["--repair"] && InstalledPath(root))
+                Deploy(root, repair: true);
+            else if (args is ["--uninstall-service"] && InstalledPath(root))
+            {
+                using var guard = EnterMaintenance();
+                Uninstall();
+            }
+            else throw new ArgumentException("Неверная папка установки Tutun");
             return 0;
         }
-        catch (Exception e)
+        catch (Exception e) { LogError(e); return 1; }
+    }
+
+    internal static void LogError(Exception e)
+    {
+        try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "tutun-install.log"), e.ToString()); }
+        catch { Trace.WriteLine(e); }
+    }
+
+    static FileStream EnterMaintenance()
+    {
+        using var id = WindowsIdentity.GetCurrent();
+        if (!new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator))
+            throw new UnauthorizedAccessException("Для установки Tutun требуется подтверждение Windows");
+        PackageInstall.CheckPath(ProgramFilesDir);
+        return new FileStream(Path.Combine(ProgramFilesDir, ".maintenance"), FileMode.CreateNew,
+            FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+    }
+
+    internal static void Deploy(string source, IProgress<int>? progress = null, bool repair = false)
+    {
+        using var guard = EnterMaintenance();
+        PackageInstall.Validate(source);
+        var runtime = new WindowsRuntime();
+        var existing = runtime.Exists;
+        var owner = ResolveOwner(existing);
+        ConfigureData(owner);
+        try { PackageInstall.Apply(source, ProgramFilesDir, runtime, progress, repair); }
+        catch
         {
-            try { File.WriteAllText(log, e.Message); } catch { }
-            return 1;
+            if (!existing && !runtime.Exists) File.Delete(Paths.OwnerFile);
+            throw;
         }
     }
 
-    static void Install(SecurityIdentifier owner)
+    // При вводе пароля другого администратора токен Setup принадлежит администратору,
+    // а пользоваться VPN будет человек из исходной интерактивной сессии.
+    static SecurityIdentifier ResolveOwner(bool existing)
     {
-        if (owner.IsWellKnown(WellKnownSidType.LocalSystemSid) || !owner.IsAccountSid()) throw new InvalidOperationException("Неверный владелец установки");
-        StopService();
-
-        // 1. Файлы — в Program Files (папка доступна на запись только администраторам).
-        var src = Path.GetDirectoryName(Environment.ProcessPath!)!;
-        var dst = ProgramFilesDir;
-        // Сначала проверяем, что запущены из полной сборки, — иначе ничего не копируем.
-        if (!File.Exists(Path.Combine(src, "Tutun.Service.exe")) || !File.Exists(Path.Combine(Paths.AppCores(src), "xray.exe")) || !File.Exists(Path.Combine(Paths.AppCores(src), "sing-box.exe")))
-            throw new InvalidOperationException("Эта копия Tutun неполная (нет Tutun.Service.exe или bin\\xray.exe, bin\\sing-box.exe). Запустите Tutun.exe из папки собранной программы (dist\\Tutun).");
-        if (!string.Equals(Path.GetFullPath(src).TrimEnd('\\'), Path.GetFullPath(dst).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        if (Directory.Exists(Paths.DataDir)) PackageInstall.CheckPath(Paths.DataDir);
+        if (existing && File.Exists(Paths.OwnerFile))
         {
-            foreach (var p in Process.GetProcessesByName("Tutun").Where(p => p.Id != Environment.ProcessId))
-            {
-                try { if (p.MainModule?.FileName?.StartsWith(dst, StringComparison.OrdinalIgnoreCase) == true) { p.Kill(); p.WaitForExit(3000); } } catch { }
-            }
-            CopyDir(src, dst);
+            PackageInstall.CheckPath(Paths.OwnerFile);
+            return AccountSid(new SecurityIdentifier(File.ReadAllText(Paths.OwnerFile).Trim()));
         }
-        if (!File.Exists(Path.Combine(dst, "Tutun.Service.exe")) || !File.Exists(Path.Combine(Paths.AppCores(dst), "xray.exe")) || !File.Exists(Path.Combine(Paths.AppCores(dst), "sing-box.exe")))
-            throw new InvalidOperationException("В папке программы нет службы или ядер (bin\\xray.exe, bin\\sing-box.exe)");
+        string user = SessionField(5), domain = SessionField(7); // WTSUserName, WTSDomainName
+        if (string.IsNullOrEmpty(user)) throw new InvalidOperationException("Войдите в Windows для установки Tutun");
+        var account = new NTAccount(domain, user);
+        return AccountSid((SecurityIdentifier)account.Translate(typeof(SecurityIdentifier)));
+    }
 
-        // 2. Данные службы: только SYSTEM и администраторы.
-        var data = Paths.DataDir;
-        Directory.CreateDirectory(data);
+    static SecurityIdentifier AccountSid(SecurityIdentifier sid) =>
+        sid.IsAccountSid() ? sid : throw new InvalidOperationException("Неверный владелец Tutun");
+
+    static string SessionField(int field)
+    {
+        if (!WTSQuerySessionInformationW(IntPtr.Zero, -1, field, out var value, out _))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        try { return Marshal.PtrToStringUni(value) ?? ""; }
+        finally { WTSFreeMemory(value); }
+    }
+
+    [DllImport("wtsapi32.dll", ExactSpelling = true, SetLastError = true)]
+    static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int field, out IntPtr value, out int size);
+    [DllImport("wtsapi32.dll")]
+    static extern void WTSFreeMemory(IntPtr value);
+
+    static void ConfigureData(SecurityIdentifier owner)
+    {
+        var data = new DirectoryInfo(Paths.DataDir);
         var sec = new DirectorySecurity();
         sec.SetAccessRuleProtection(true, false);
         var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-        sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
-        // Владелец может читать журнал службы, но не менять её файлы.
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        sec.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
         sec.AddAccessRule(new FileSystemAccessRule(owner, FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
-        new DirectoryInfo(data).SetAccessControl(sec);
-        File.WriteAllText(Paths.OwnerFile, owner.Value);
-
-        // 3. Служба — своей копией в папке service: обновление приложения её не трогает,
-        // новая версия службы ставится только этой кнопкой («Обновить службу», с подтверждением администратора).
-        var svcDir = Path.Combine(dst, "service");
-        var token = Guid.NewGuid().ToString("N");
-        var stage = Path.Combine(dst, "service.stage." + token);
-        var previous = Path.Combine(dst, "service.old." + token);
-        var movedOld = false;
-        var movedNew = false;
-        try
+        if (!data.Exists) data.Create(sec);
+        PackageInstall.CheckPath(data.FullName);
+        var dataOwner = data.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+        if (!admins.Equals(dataOwner) && !system.Equals(dataOwner))
+            throw new UnauthorizedAccessException("Проверьте владельца папки данных Tutun");
+        data.SetAccessControl(sec);
+        if (File.Exists(Paths.OwnerFile))
         {
-            // Windows can retain an image mapping after the service process exits.
-            // Build a complete directory and swap it; never overwrite a mapped DLL.
-            CopyServiceFiles(dst, stage);
-            CopyDir(Paths.AppCores(dst), Path.Combine(stage, "bin"));
-            if (Directory.Exists(svcDir)) { Directory.Move(svcDir, previous); movedOld = true; }
-            Directory.Move(stage, svcDir);
-            movedNew = true;
-            var exe = Path.Combine(svcDir, "Tutun.Service.exe");
-            if (ServiceController.GetServices().Any(s => s.ServiceName == Paths.ServiceName))
-                Sc("config", Paths.ServiceName, "binPath=", $"\"{exe}\"", "start=", "auto");
-            else
-                Sc("create", Paths.ServiceName, "binPath=", $"\"{exe}\"", "start=", "auto", "DisplayName=", "Tutun VPN");
-            Sc("description", Paths.ServiceName, "Держит VPN-подключение Tutun независимо от окна программы.");
-            Sc("failure", Paths.ServiceName, "reset=", "86400", "actions=", "restart/2000/restart/5000/restart/10000");
-            using (var sc = new ServiceController(Paths.ServiceName))
-            {
-                sc.Start();
-                sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
-            }
+            PackageInstall.CheckPath(Paths.OwnerFile);
+            if (File.ReadAllText(Paths.OwnerFile).Trim() == owner.Value) return;
+            throw new InvalidOperationException("Tutun установлен для другого пользователя Windows");
         }
-        catch
-        {
-            if (movedOld)
-            {
-                if (movedNew) { StopService(); Directory.Move(svcDir, stage); }
-                Directory.Move(previous, svcDir);
-                using var restored = new ServiceController(Paths.ServiceName);
-                if (restored.Status == ServiceControllerStatus.Stopped) restored.Start();
-            }
-            throw;
-        }
-        finally
-        {
-            try { if (Directory.Exists(stage)) Directory.Delete(stage, true); } catch (IOException) { }
-        }
-        try { if (movedOld) Directory.Delete(previous, true); } catch (IOException) { }
-
-        // 4. Ярлык в меню «Пуск» для всех пользователей.
-        try
-        {
-            var lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Tutun.lnk");
-            var shell = Type.GetTypeFromProgID("WScript.Shell");
-            if (shell != null)
-            {
-                dynamic sh = Activator.CreateInstance(shell)!;
-                dynamic link = sh.CreateShortcut(lnk);
-                link.TargetPath = Path.Combine(dst, "Tutun.exe");
-                link.WorkingDirectory = dst;
-                link.Save();
-            }
-        }
-        catch { }
+        using var file = new FileStream(Paths.OwnerFile, FileMode.CreateNew, FileAccess.Write);
+        using var writer = new StreamWriter(file);
+        writer.Write(owner.Value);
     }
 
     static void Uninstall()
     {
-        StopService();
-        if (ServiceController.GetServices().Any(s => s.ServiceName == Paths.ServiceName)) Sc("delete", Paths.ServiceName);
-        try { Directory.Delete(Paths.RunDir, true); } catch { }
-        try { File.Delete(Paths.DaemonState); } catch { }
-        try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Tutun.lnk")); } catch { }
-    }
-
-    static void StopService()
-    {
-        if (!ServiceController.GetServices().Any(s => s.ServiceName == Paths.ServiceName)) return;
-        using var sc = new ServiceController(Paths.ServiceName);
-        if (sc.Status != ServiceControllerStatus.Stopped)
-        {
-            try { sc.Stop(); } catch { }
-            sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
-        }
-        // SCM can report STOPPED while the old executable still maps clrjit.dll.
-        // Wait for the service and only its private cores before replacing files.
-        var dir = Path.Combine(ProgramFilesDir, "service");
-        foreach (var exe in new[] { Path.Combine(dir, "Tutun.Service.exe"), Path.Combine(dir, "bin", "xray.exe"), Path.Combine(dir, "bin", "sing-box.exe") })
-            foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
-                using (process)
+        foreach (var p in Process.GetProcessesByName("Tutun"))
+            using (p)
+            {
+                if (p.Id == Environment.ProcessId) continue;
+                try
                 {
-                    try
+                    if (string.Equals(p.MainModule?.FileName, Path.Combine(ProgramFilesDir, "Tutun.exe"), StringComparison.OrdinalIgnoreCase))
                     {
-                        if (process.HasExited || process.SessionId != 0 ||
-                            !string.Equals(process.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)) continue;
-                        if (process.WaitForExit(3000)) continue;
-                        process.Kill();
-                        if (!process.WaitForExit(5000))
-                            throw new IOException($"Прежний процесс службы PID {process.Id} ещё завершается");
+                        p.Kill();
+                        p.WaitForExit(5000);
                     }
-                    catch (InvalidOperationException) when (process.HasExited) { }
                 }
+                catch (InvalidOperationException) { }
+            }
+        var runtime = new WindowsRuntime();
+        if (runtime.Exists) { runtime.Stop(); runtime.Remove(); }
     }
-
-    static void Sc(params string[] args)
-    {
-        var psi = new ProcessStartInfo("sc.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        using var p = Process.Start(psi)!;
-        var o = p.StandardOutput.ReadToEnd();
-        p.WaitForExit();
-        if (p.ExitCode != 0) throw new InvalidOperationException($"sc {args[0]}: {o.Trim()}");
-    }
-
-    /// Файлы программы без ядер, переводов и самой папки service (ядра служба берёт из общей bin).
-    static void CopyServiceFiles(string appDir, string svcDir)
-    {
-        Directory.CreateDirectory(svcDir);
-        foreach (var f in Directory.GetFiles(appDir))
-        {
-            var name = Path.GetFileName(f);
-            if (name.EndsWith(".old", StringComparison.OrdinalIgnoreCase)) continue;
-            File.Copy(f, Path.Combine(svcDir, name), true);
-        }
-        foreach (var d in Directory.GetDirectories(appDir))
-        {
-            var name = Path.GetFileName(d);
-            if (name is "cores" or "bin" or "l10n" or "service" ||
-                name.StartsWith("service.stage.", StringComparison.OrdinalIgnoreCase) ||
-                name.StartsWith("service.old.", StringComparison.OrdinalIgnoreCase)) continue;
-            CopyDir(d, Path.Combine(svcDir, name));
-        }
-    }
-
-    static void CopyDir(string src, string dst)
-    {
-        Directory.CreateDirectory(dst);
-        foreach (var f in Directory.GetFiles(src)) File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true);
-        foreach (var d in Directory.GetDirectories(src)) CopyDir(d, Path.Combine(dst, Path.GetFileName(d)));
-    }
-
-    public static bool ServiceInstalled =>
-        ServiceController.GetServices().Any(s => s.ServiceName == Paths.ServiceName);
 }

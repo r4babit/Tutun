@@ -13,6 +13,7 @@ public sealed class SettingsPanel
     enum Section { General, Routes, Network, More, About }
 
     readonly MainWindow owner;
+    Button? installButton;
     ProgressBar? downloadBar;
     TextBlock? downloadLabel;
     string? drawnUpdateStage;
@@ -63,7 +64,6 @@ public sealed class SettingsPanel
         View = g;
         UpdateModel.Shared.Changed += RefreshUpdate;
         m.Changed += RefreshGeoProgress;
-        m.Changed += RefreshService;
     }
 
     readonly Dictionary<Section, Button> tabButtons = new();
@@ -74,7 +74,7 @@ public sealed class SettingsPanel
         var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 5 };
         foreach (var (sec, title, glyph) in new[] { (Section.General, "Основные", "slider.horizontal.3"), (Section.Routes, "Маршруты", "arrow.triangle.branch"), (Section.Network, "Сеть", "network"), (Section.More, "Ещё", "wrench.and.screwdriver.fill"), (Section.About, "О Tutun", "info.circle.fill") })
         {
-            var c = V(3, PanelSymbols.Draw(glyph, 16), T(title, 11, FontWeights.Medium, "Text2"));
+            var c = V(3, PanelSymbols.Draw(glyph, 16), T(title, 12, FontWeights.Medium, "Text2"));
             ((TextBlock)c.Children[1]).HorizontalAlignment = HorizontalAlignment.Center;
             tabLabels[sec] = ((TextBlock)c.Children[1], title);
             var b = Flat(c, () => { section = sec; Rebuild(); }, title, new Thickness(0, 7, 0, 7));
@@ -104,6 +104,7 @@ public sealed class SettingsPanel
         // Подписи вкладок — на текущем языке (язык меняется без перезапуска).
         foreach (var (label, ru) in tabLabels.Values) label.Text = L.T(ru);
         sections.Children.Clear();
+        installButton = null;
         content = sections;
         switch (section)
         {
@@ -120,6 +121,7 @@ public sealed class SettingsPanel
     bool lastNeedsApply;
     public void RefreshApplyBar()
     {
+        if (installButton != null) installButton.IsEnabled = !m.IsInitializing && m.ServiceStage == null;
         var needs = m.NeedsApply;
         if (needs == lastNeedsApply && applyBar.Content != null == needs) return;
         lastNeedsApply = needs;
@@ -245,8 +247,8 @@ public sealed class SettingsPanel
             "Весь трафик — через виртуальный адаптер (wintun), работает для всех программ. Прокси — только для программ, которые учитывают системный прокси (браузеры).");
 
         Toggle("Аварийная блокировка при потере туннеля", s => s.KillSwitch, (s, v) => s.KillSwitch = v,
-            "Только в режиме «Весь трафик». Служба блокирует интернет (фильтр Windows Filtering Platform), обнаружив падение туннеля, и снимает блокировку, когда он поднимется. Короткий промежуток до обнаружения аварии не защищён. Если сама служба упала, блокировка тоже снимается.", ConfirmKillSwitch);
-        Toggle("Запасной сервер", s => s.Failover, (s, v) => s.Failover = v, "При ручном выборе сервера служба перейдёт на самый быстрый, если выбранный перестал отвечать.");
+            "В режиме «Весь трафик» Tutun блокирует интернет с начала подключения и при обрыве VPN. Если фоновая защита аварийно завершится, Windows снимет блокировку.", ConfirmKillSwitch);
+        Toggle("Запасной сервер", s => s.Failover, (s, v) => s.Failover = v, "Если выбранный вручную сервер перестанет отвечать, Tutun переключится на самый быстрый из доступных.");
         Head("Автопереключение");
         IntField("Проверять связь каждые, с", s => s.ProbeIntervalSec, (s, v) => s.ProbeIntervalSec = v, 10, 300);
         IntField("Неудачных проверок подряд до переключения", s => s.HealthFailLimit, (s, v) => s.HealthFailLimit = v, 1, 10);
@@ -259,7 +261,7 @@ public sealed class SettingsPanel
         Head("Запуск");
         Toggle("Запускать вместе с Windows (в трее)", s => s.LaunchAtLogin, (s, v) => s.LaunchAtLogin = v);
         Toggle("Подключаться при запуске", s => s.ConnectOnLaunch, (s, v) => s.ConnectOnLaunch = v);
-        Note("Служба сама восстанавливает подключение после перезагрузки компьютера, даже без окна.");
+        Note("После перезагрузки Windows Tutun восстановит активное VPN-подключение в фоновом режиме.");
 
         Head("Уведомления");
         Toggle("Показывать уведомления", s => s.Notifications, (s, v) => s.Notifications = v);
@@ -269,7 +271,7 @@ public sealed class SettingsPanel
     void Routes()
     {
         Title("Маршруты");
-        Head("Маршрутизация");
+        Head("Правила маршрутизации");
         Segments("Что пускать через VPN", [(RoutingMode.Rule, "По правилам"), (RoutingMode.Global, "Всё"), (RoutingMode.Direct, "Ничего (напрямую)")],
             s => s.RoutingMode, (s, v) => s.RoutingMode = v);
         // Сайты какой страны пускать напрямую (банки, госуслуги, местные сервисы) — выбор, как и раньше «российские».
@@ -404,9 +406,9 @@ public sealed class SettingsPanel
         ToolRow("Журнал", "doc.text.fill", "Brand", () => InfoWindows.ShowLog(owner));
         Note("Открываются отдельным небольшим окном.");
         Head("Как Tutun запрашивает подписки");
-        Toggle("Отправлять ID устройства", s => s.SendHWID, (s, v) => s.SendHWID = v, "Нужно панелям с лимитом устройств (Remnawave и др.).");
+        Note("Если провайдер запросит ID устройства, Tutun спросит разрешение. Отозвать его можно в карточке подписки.");
         content.Children.Add(Row(T("ID устройства", 13, color: "Text2"), T(m.Applied.Hwid, 13)));
-        Field("User-Agent", s => s.UserAgent, (s, v) => s.UserAgent = v, "Пусто — " + SubscriptionFetcher.DefaultUserAgent);
+        Field("User-Agent", s => s.UserAgent, (s, v) => s.UserAgent = v, L.F("По умолчанию: %@", SubscriptionFetcher.DefaultUserAgent));
         IntField("Таймаут загрузки, с", s => s.SubTimeout, (s, v) => s.SubTimeout = v, 5, 120);
         Toggle("Пропускать одинаковые серверы", s => s.IgnoreDuplicates, (s, v) => s.IgnoreDuplicates = v);
         Toggle("Разрешить подписки по http", s => s.AllowHttpSubscriptions, (s, v) => s.AllowHttpSubscriptions = v,
@@ -496,37 +498,6 @@ public sealed class SettingsPanel
         geoStatus.Text = $"{progress.File} {L.T(progress.Stage)}{size}{percent}{completed} {progress.Error}".Trim();
     }
 
-    StackPanel? serviceDetails;
-    string serviceSignature = "";
-
-    void RefreshService()
-    {
-        if (section != Section.About || serviceDetails == null || !View.IsVisible) return;
-        var installed = m.ServiceInstalled;
-        var signature = $"{installed}|{m.DaemonReachable}|{m.Status.Version}|{m.Status.Restarts}|{m.Busy}|{m.ServiceStage}";
-        if (serviceSignature == signature) return;
-        serviceSignature = signature;
-        serviceDetails.Children.Clear();
-        var state = m.DaemonReachable ? L.F("работает, версия %@", m.Status.Version) + (m.DaemonOutdated ? L.T(" — устарела") : "")
-            : L.T(installed ? "установлена, не отвечает" : "не установлена");
-        serviceDetails.Children.Add(Row(T("Состояние", 14), T(state, 13, color: "Text2")));
-        serviceDetails.Children.Add(Row(T("Перезапусков ядра", 14), T(m.Status.Restarts.ToString(), 13, color: "Text2")));
-        if (m.ServiceStage is { } stage) { serviceDetails.Children.Add(T(stage, 13, color: "On")); return; }
-        var actions = new WrapPanel { IsEnabled = !m.Busy, Margin = new Thickness(0,8,0,4) };
-        actions.Children.Add(Btn(installed ? "Переустановить службу" : "Установить службу", () => _ = m.InstallService()));
-        if (installed)
-        {
-            var remove = Btn("Удалить службу", () =>
-            {
-                if (MessageBox.Show(owner, L.T("Удалить службу Tutun? VPN отключится, подключаться будет нельзя до новой установки."), "Tutun", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
-                    _ = m.InstallService(install: false);
-            });
-            remove.Foreground = B("Bad"); remove.Margin = new Thickness(6,0,0,0);
-            actions.Children.Add(remove);
-        }
-        serviceDetails.Children.Add(actions);
-    }
-
     void About()
     {
         Title("О программе");
@@ -559,12 +530,10 @@ public sealed class SettingsPanel
                 content.Children.Add(WithMargin(T("Что нового", 13, color: "Text2"), 0, 10, 0, 4));
                 content.Children.Add(Card(T(a.Notes.Trim(), 12, wrap: true), 10));
             }
-            var install = Btn("Установить и перезапустить", () => _ = u.Install(), primary: true);
-            install.IsEnabled = u.Installing == null;
-            Buttons(install);
+            installButton = Btn("Установить и перезапустить", () => _ = u.Install(), primary: true);
+            Buttons(installButton);
         }
-        // Напоминание при каждом обновлении (требование): VPN держит служба.
-        if (u.Available != null || u.Installing != null) Note(Updater.VpnStaysNote);
+        if (u.Available != null || u.Installing != null) Note(Updater.UpdateNote);
         var check = Btn("Проверить обновления", () => _ = u.Check(manual: true));
         check.IsEnabled = !u.Checking && u.Installing == null;
         check.HorizontalAlignment = HorizontalAlignment.Left;
@@ -580,7 +549,7 @@ public sealed class SettingsPanel
 
         }
 
-        Head("Служба");
+        Head("Диагностика");
         Buttons(Btn("Сохранить диагностический отчёт…", () =>
         {
             var dialog = new SaveFileDialog { FileName = "tutun-diagnostics.json", Filter = "JSON|*.json" };
@@ -593,14 +562,8 @@ public sealed class SettingsPanel
             try { File.WriteAllText(dialog.FileName, Json.Serialize(diagnostic, pretty: true)); }
             catch (Exception e) { m.Message = e.Message; }
         }));
-        serviceDetails = new StackPanel();
-        content.Children.Add(serviceDetails);
-        serviceSignature = "";
-        RefreshService();
-
         Head("Проект");
         Buttons(Btn("Страница на GitHub", () => SystemIntegration.OpenUrl(Updater.RepoPage)), Btn("Все версии", () => SystemIntegration.OpenUrl(Updater.ReleasesPage)));
-        Note("Обновления приходят из выпусков GitHub. Если вышла новая версия службы, приложение предложит её обновить.");
         Note("Tutun проверяет SHA-256 архива, подпись Ed25519 и подписанный манифест выпуска.");
 
     }

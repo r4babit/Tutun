@@ -168,3 +168,46 @@ VPN не отключится: подключение держит служба,
 77.88.8.8 — для России; при другой стране вместо него берётся DNS провайдера.	77.88.8.8 is for Russia; for another country your ISP's DNS is used instead.	77.88.8.8 — для Росії; для іншої країни замість нього береться DNS провайдера.
 Неизвестная страна для правил «напрямую»	Unknown country for “direct” rules	Невідома країна для правил «напряму»
 Повторить подключение	Retry connection	Повторити підключення
+Восстановить Tutun	Repair Tutun	Відновити Tutun
+Восстанавливаю Tutun…	Repairing Tutun…	Відновлюю Tutun…
+Проверяю Tutun…	Checking Tutun…	Перевіряю Tutun…
+Не удалось запустить Tutun. Повторите попытку.	Tutun couldn't start. Try again.	Не вдалося запустити Tutun. Спробуйте ще раз.
+Tutun готов к работе	Tutun is ready	Tutun готовий до роботи
+Tutun установлен для другого пользователя Windows	Tutun is installed for another Windows user	Tutun встановлено для іншого користувача Windows
+VPN недоступен	VPN unavailable	VPN недоступний
+Для восстановления нужны права администратора.	Administrator rights are required to repair Tutun.	Для відновлення потрібні права адміністратора.
+Диагностика	Diagnostics	Діагностика
+Закрыть Tutun без отключения VPN	Quit Tutun without disconnecting the VPN	Закрити Tutun без відключення VPN
+Не удалось загрузить журнал.	Couldn't load the log.	Не вдалося завантажити журнал.
+VPN может ненадолго отключиться.	The VPN may disconnect briefly.	VPN може ненадовго відключитися.
+При обновлении VPN может ненадолго отключиться. Tutun восстановит подключение автоматически.	The VPN may disconnect briefly during the update. Tutun will reconnect automatically.	Під час оновлення VPN може ненадовго відключитися. Tutun автоматично відновить з'єднання.
+В режиме «Весь трафик» Tutun блокирует интернет с начала подключения и при обрыве VPN. Если фоновая защита аварийно завершится, Windows снимет блокировку.	In All Traffic mode, Tutun blocks internet access while connecting and if the VPN drops. If background protection crashes, Windows removes the block.	У режимі «Весь трафік» Tutun блокує інтернет від початку підключення та в разі розриву VPN. Якщо фоновий захист аварійно завершить роботу, Windows зніме блокування.
+Если выбранный вручную сервер перестанет отвечать, Tutun переключится на самый быстрый из доступных.	If a server you selected stops responding, Tutun switches to the fastest available server.	Якщо вибраний вручну сервер перестане відповідати, Tutun перейде на найшвидший із доступних.
+После перезагрузки Windows Tutun восстановит активное VPN-подключение в фоновом режиме.	After Windows restarts, Tutun restores your active VPN connection in the background.	Після перезавантаження Windows Tutun відновить активне VPN-з'єднання у фоновому режимі.
+Провайдер %@ требует ID устройства. Разрешить отправку ID, версии Windows и языка только для этой подписки? Разрешение сохранится до отзыва в карточке подписки.	%@ requires a device ID. Allow Tutun to send your ID, Windows version and locale for this subscription only? You can revoke access in subscription details.	%@ вимагає ID пристрою. Дозволити надсилання ID, версії Windows та мови лише для цієї підписки? Дозвіл можна відкликати в картці підписки.
+Провайдер требует ID устройства. Обновите подписку вручную, чтобы разрешить отправку.	The provider requires a device ID. Refresh this subscription manually to allow it.	Провайдер вимагає ID пристрою. Оновіть підписку вручну, щоб дозволити надсилання.
+ID устройства не отправлен. Для повторного запроса обновите подписку вручную.	Device ID was not sent. Refresh this subscription manually to be asked again.	ID пристрою не надіслано. Оновіть підписку вручну для повторного запиту.
+Для отправки ID устройства нужна прямая HTTPS-ссылка провайдера.	Sending a device ID requires a direct HTTPS link from the provider.	Для надсилання ID пристрою потрібне пряме HTTPS-посилання провайдера.
+Провайдер отклонил отправленный ID устройства.	The provider rejected this device ID.	Провайдер відхилив ID пристрою.
+Если провайдер запросит ID устройства, Tutun спросит разрешение. Отозвать его можно в карточке подписки.	If a provider requires a device ID, Tutun will ask for permission. Revoke it in subscription details.	Якщо провайдер вимагатиме ID пристрою, Tutun запитає дозволу. Відкликати його можна в картці підписки.
+Отозвать разрешение на HWID	Revoke HWID permission	Відкликати дозвіл на HWID
+Не удалось сохранить разрешение на HWID. Проверьте доступ к папке настроек.	Could not save HWID permission. Check access to the settings folder.	Не вдалося зберегти дозвіл на HWID. Перевірте доступ до папки налаштувань.
+Не удалось сохранить отзыв разрешения. После перезапуска проверьте его снова.	Could not save the revocation. Check the permission again after restarting.	Не вдалося зберегти відкликання дозволу. Перевірте його після перезапуску.
+Выберите сервер и нажмите «Подключить».	Select a server, then click Connect.	Виберіть сервер і натисніть «Підключити».
+Для смены сервера потребуется подтверждение.	You’ll be asked to confirm before switching servers.	Зміну сервера потрібно буде підтвердити.
+Вставьте ссылку на подписку или сервер. Можно также перетащить файл в окно.	Paste a subscription or server link, or drop a file here.	Вставте посилання на підписку чи сервер або перетягніть файл у вікно.
+Удалить сервер?	Delete this server?	Видалити сервер?
+Удалить подписку и её серверы?	Delete this subscription and its servers?	Видалити підписку та її сервери?
+Переключить VPN?	Switch VPN connection?	Змінити підключення VPN?
+Переключить	Switch	Перемкнути
+Вид списка	View	Вигляд списку
+Сортировка	Sort by	Сортування
+Правила маршрутизации	Routing rules	Правила маршрутизації
+По умолчанию: %@	Default: %@	За замовчуванням: %@
+Tutun проверяет SHA-256 архива, подпись Ed25519 и подписанный манифест выпуска.	Tutun verifies the archive’s SHA-256 checksum, Ed25519 signature and signed release manifest.	Tutun перевіряє SHA-256 архіву, підпис Ed25519 та підписаний маніфест випуску.
+Обнаружен ещё один VPN (%@). Если связь нестабильна, отключите его.	Another VPN was detected (%@). If the connection is unstable, turn it off.	Виявлено інший VPN (%@). Якщо зв’язок нестабільний, вимкніть його.
+Обновлено %@	Updated %@	Оновлено %@
+Серверов	Servers	Серверів
+Прокси	Proxy	Проксі
+всё через VPN	all traffic via VPN	весь трафік через VPN
+напрямую	direct	напряму

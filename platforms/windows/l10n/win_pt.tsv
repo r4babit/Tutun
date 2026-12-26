@@ -154,3 +154,19 @@ VPN не отключится: подключение держит служба,
 МБ/с	MB/s
 Мбит/с	Mbit/s
 Повторить подключение	Tentar conectar novamente
+Восстановить Tutun	Reparar Tutun
+Восстанавливаю Tutun…	Reparando o Tutun…
+Проверяю Tutun…	Verificando o Tutun…
+Не удалось запустить Tutun. Повторите попытку.	Não foi possível iniciar o Tutun. Tente novamente.
+Tutun готов к работе	Tutun está pronto
+Tutun установлен для другого пользователя Windows	O Tutun está instalado para outro usuário do Windows
+VPN недоступен	VPN indisponível
+Для восстановления нужны права администратора.	O reparo requer permissões de administrador.
+Диагностика	Diagnóstico
+Закрыть Tutun без отключения VPN	Fechar o Tutun sem desconectar a VPN
+Не удалось загрузить журнал.	Não foi possível carregar o registro.
+VPN может ненадолго отключиться.	A VPN pode se desconectar por alguns instantes.
+При обновлении VPN может ненадолго отключиться. Tutun восстановит подключение автоматически.	Durante a atualização, a VPN pode se desconectar por alguns instantes. O Tutun restabelecerá a conexão automaticamente.
+В режиме «Весь трафик» Tutun блокирует интернет с начала подключения и при обрыве VPN. Если фоновая защита аварийно завершится, Windows снимет блокировку.	No modo “Todo o tráfego”, o Tutun bloqueia o acesso à internet ao conectar e se a VPN cair. Se a proteção em segundo plano falhar, o Windows remove o bloqueio.
+Если выбранный вручную сервер перестанет отвечать, Tutun переключится на самый быстрый из доступных.	Se o servidor escolhido manualmente parar de responder, o Tutun muda para o servidor disponível mais rápido.
+После перезагрузки Windows Tutun восстановит активное VPN-подключение в фоновом режиме.	Após a reinicialização do Windows, o Tutun restaura a conexão VPN ativa em segundo plano.

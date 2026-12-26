@@ -95,14 +95,14 @@ public sealed class Supervisor
                     Log.Write("Не восстановить проверенный конфиг: " + e.Message);
                     StartHealthTimer(); return;
                 }
-                Log.Write("Служба запущена, восстанавливаю подключение");
+                Log.Write("Восстанавливаю подключение Tutun");
                 Launch();
             }
             else
             {
                 desired.Active = false; SaveDesired();
                 firewall.Release();
-                Log.Write("Служба запущена");
+                Log.Write("Запуск Tutun");
             }
             StartHealthTimer();
         }
@@ -112,11 +112,12 @@ public sealed class Supervisor
     {
         lock (gate)
         {
+            stopping = true;
             healthTimer?.Dispose();
             // Подключение восстановится при следующем запуске службы; прокси возвращаем сразу.
             StopProcesses();
             firewall.Release();
-            Log.Write("Служба остановлена");
+            Log.Write("Tutun завершил работу");
         }
     }
 
@@ -124,6 +125,7 @@ public sealed class Supervisor
 
     public DaemonStatus Handle(DaemonRequest req)
     {
+        lock (gate) if (stopping) return new DaemonStatus { Ok = false, Error = "Tutun завершает работу" };
         switch (req.Cmd)
         {
             case DaemonCommand.WaitForChange:
@@ -139,13 +141,26 @@ public sealed class Supervisor
                 lock (gate)
                 {
                     desired.Active = false; SaveDesired();
-                    StopProcesses(); state = TunnelState.Stopped; since = null;
+                    StopProcesses();
+                    foreach (var path in new[] { PlanPath, XrayConfigPath, SingBoxConfigPath, HelperConfigPath }) TryDelete(path);
+                    state = TunnelState.Stopped; since = null;
                     firewall.Release();
+                    if (File.Exists(Path.Combine(Paths.RunDir, "system-proxy.json")))
+                        return Fail("Не удалось восстановить системный прокси. Проверьте параметры прокси Windows и журнал Tutun.");
                     Log.Write("Отключено пользователем");
                     return Status();
                 }
             case DaemonCommand.Start:
-                lock (gate) return Start(req);
+                lock (gate)
+                {
+                    if (stopping) return Fail("Tutun завершает работу");
+                    try { return Start(req); }
+                    finally
+                    {
+                        foreach (var name in new[] { "xray", "sing-box", "helper", "connection-plan" })
+                            TryDelete(Path.Combine(Paths.RunDir, name + ".new.json"));
+                    }
+                }
             case DaemonCommand.UpdateGeo:
                 return UpdateGeo(req);
             default:
@@ -205,6 +220,7 @@ public sealed class Supervisor
         // Порты Tutun могут быть заняты другой программой (другой VPN-клиент): тогда xray не запустится.
         var ports = new List<int> { Paths.SocksPort, Paths.HttpPort, Paths.ApiPort };
         if (mode == ConnectionMode.Tun) ports.Add(Paths.ClashPort);
+        if (selector.Candidates > 1) ports.AddRange(Enumerable.Range(Paths.ProbeBasePort, selector.Candidates));
         if (plan.Settings.AllowLAN) { ports.Add(plan.Settings.LanSocksPort); ports.Add(plan.Settings.LanHttpPort); }
         List<int> BusyPorts()
         {
@@ -220,6 +236,7 @@ public sealed class Supervisor
         }
         if (busy.Count > 0)
         {
+            desired.Active = false; SaveDesired();
             since = null;
             state = TunnelState.Failed;
             failReason = $"Не освободились порты {string.Join(", ", busy)}. Проверьте, не использует ли их другой VPN.";
@@ -237,14 +254,25 @@ public sealed class Supervisor
             desired.Active = false; SaveDesired(); state = TunnelState.Stopped;
             return Fail(e.Message + ". Выключите «Аварийная блокировка» в настройках и подключитесь снова.");
         }
-        Replace(tmpX, XrayConfigPath);
-        Replace(tmpPlan, PlanPath);
-        if (built.SingBox != null) Replace(tmpS, SingBoxConfigPath);
-        if (built.Helper != null) Replace(tmpH, HelperConfigPath); else TryDelete(HelperConfigPath);
+        try
+        {
+            File.Move(tmpX, XrayConfigPath, true);
+            if (built.SingBox != null) File.Move(tmpS, SingBoxConfigPath, true); else TryDelete(SingBoxConfigPath);
+            if (built.Helper != null) File.Move(tmpH, HelperConfigPath, true); else TryDelete(HelperConfigPath);
+            File.Move(tmpPlan, PlanPath, true);
+        }
+        catch (Exception e)
+        {
+            desired.Active = false; SaveDesired();
+            state = TunnelState.Failed;
+            since = null;
+            failReason = "Не удалось установить конфигурацию: " + e.Message;
+            return Fail(failReason);
+        }
 
         desired = new Desired
         {
-            Active = true, Mode = mode, KillSwitch = plan.Settings.KillSwitch, ServerLabel = request.ServerLabel,
+            Active = true, Mode = mode, KillSwitch = mode == ConnectionMode.Tun && plan.Settings.KillSwitch, ServerLabel = request.ServerLabel,
             ExcludedRoutes = [.. plan.Settings.ExcludedRoutes],
             HasHelper = built.Helper != null, Selector = selector, Current = selector.Candidates > 1 ? "p0" : null,
         };
@@ -268,8 +296,17 @@ public sealed class Supervisor
         var installed = new List<(string Path, bool Existed)>();
         var staged = new List<(string Name, string Path)>();
         bool viaProxy;
-        lock (gate) viaProxy = xray != null && state == TunnelState.Running;
+        lock (gate)
+        {
+            if (stopping || (desired.Active && (state != TunnelState.Running || xray == null)))
+            {
+                Interlocked.Exchange(ref geoUpdating, 0);
+                return Fail("Дождитесь подключения VPN или отключите его перед обновлением гео-баз");
+            }
+            viaProxy = xray != null && state == TunnelState.Running;
+        }
         using var http = MakeHttp(viaProxy ? Paths.SocksPort : null, TimeSpan.FromSeconds(180));
+        http.MaxResponseContentBufferSize = 64 * 1024; // Только для буферизованного файла контрольной суммы.
         try
         {
             foreach (var (name, url) in new[] { ("geoip.dat", req.GeoipURL), ("geosite.dat", req.GeositeURL) })
@@ -408,7 +445,9 @@ public sealed class Supervisor
             case ConnectionMode.Tun:
                 if (singBox == null && !StartSingBox())
                 {
-                    ProtectAfterTunFailure(); state = TunnelState.Reconnecting; ScheduleSingBoxRestart(); return;
+                    ProtectAfterTunFailure();
+                    RetryTun();
+                    return;
                 }
                 if (!WaitTun(TimeSpan.FromSeconds(10)))
                 {
@@ -423,7 +462,7 @@ public sealed class Supervisor
             case ConnectionMode.Proxy:
                 if (singBox is { } p) { singBox = null; Kill(p); }
                 if (!proxySet) SetSystemProxy(true);
-                if (!proxySet) { state = TunnelState.Failed; return; }
+                if (!proxySet) { StopProcesses(); state = TunnelState.Failed; return; }
                 break;
         }
         ApplyCurrent();
@@ -435,7 +474,6 @@ public sealed class Supervisor
         else firewall.Release();
         // «Подключено» — только после успешного запроса через сервер (как служба 2.4 на маке).
         state = TunnelState.Starting;
-        tunFailStreak = 0;
         var gen = generation;
         _ = Task.Delay(1000).ContinueWith(_ => { lock (gate) if (gen == generation) CheckHealth(); });
     }
@@ -492,7 +530,8 @@ public sealed class Supervisor
         // and calls Process APIs. Never acquire gate on the Process callback stack.
         p.Exited += (_, _) => ThreadPool.QueueUserWorkItem(_ =>
         {
-            lock (gate) exited();
+            try { lock (gate) exited(); }
+            finally { p.Dispose(); }
         });
         p.EnableRaisingEvents = true;
     }
@@ -500,6 +539,7 @@ public sealed class Supervisor
     void XrayExited(Process p, int gen)
     {
         if (gen != generation || xray != p || !desired.Active) return;
+        InvalidateHealth();
         xray = null; restarts++;
         Log.Write($"xray завершился (код {SafeExit(p)}), перезапуск");
         ScheduleXrayRestart();
@@ -508,10 +548,16 @@ public sealed class Supervisor
     void SingBoxExited(Process p, int gen)
     {
         if (gen != generation || singBox != p || !desired.Active || desired.Mode != ConnectionMode.Tun) return;
+        InvalidateHealth();
         singBox = null;
         ProtectAfterTunFailure();
         restarts++;
         Log.Write($"sing-box завершился (код {SafeExit(p)}), перезапуск через 2 с");
+        RetryTun();
+    }
+
+    void RetryTun()
+    {
         // Ни разу не поднявшийся туннель (адрес занят другим VPN и т.п.) не держим вечно с закрытым интернетом.
         if (since == null && ++tunFailStreak >= 4)
         {
@@ -544,7 +590,7 @@ public sealed class Supervisor
         // Ядро ни разу не поднялось с этим конфигом — не держим пользователя без интернета бесконечно.
         if (since == null && xrayFailStreak >= 4)
         {
-            failReason = "Ядро xray не запускается с этим подключением — подробности в журнале службы.";
+            failReason = "Ядро xray не запускается с этим подключением — подробности в журнале Tutun.";
             Log.Write(failReason);
             StopProcesses();
             state = TunnelState.Failed;
@@ -577,6 +623,7 @@ public sealed class Supervisor
     void StopProcesses()
     {
         generation++;
+        InvalidateHealth();
         foreach (var p in new[] { singBox, xray, helper })
         {
             if (p == null) continue;
@@ -603,7 +650,7 @@ public sealed class Supervisor
                         // other VPN installations can legitimately use the same binary name.
                         if (p.SessionId != 0 || p.HasExited ||
                             !string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)) continue;
-                        Log.Write($"Завершаю оставшееся ядро службы: {p.ProcessName} PID {p.Id}");
+                        Log.Write($"Завершаю оставшееся ядро Tutun: {p.ProcessName} PID {p.Id}");
                         Kill(p);
                     }
                     catch (InvalidOperationException) { } // Already exited.
@@ -646,7 +693,7 @@ public sealed class Supervisor
     {
         lock (gate)
         {
-            if (!desired.Active) return;
+            if (stopping || !desired.Active) return;
             if (DateTime.UtcNow - lastNetworkReset < TimeSpan.FromSeconds(10)) return;
             lastNetworkReset = DateTime.UtcNow;
             Log.Write($"{reason} — пересоздаю подключение");
@@ -671,31 +718,34 @@ public sealed class Supervisor
         healthTimer = new Timer(_ => { lock (gate) CheckHealth(); }, null, i, i);
     }
 
+    // Доступ только под gate. Таймер не вытесняет медленную проверку.
+    readonly ProbeSlot probes = new();
+    bool stopping;
+
     /// Запрос через xray (через текущий сервер) к тестовому адресу. FailLimit неудач подряд:
     /// есть другие серверы — переход на самый быстрый из отвечающих; нет или никто не отвечает — перезапуск xray
     /// (помогает после сна и смены сети). Пока текущий отвечает, сервер не меняется.
-    long probeSerial;
     void CheckHealth()
     {
-        if (!desired.Active || xray == null || state is not (TunnelState.Running or TunnelState.Reconnecting or TunnelState.Starting)) return;
-        if (state == TunnelState.Starting && singBox == null && desired.Mode == ConnectionMode.Tun) return;
+        if (stopping || !desired.Active || xray == null || state is not (TunnelState.Running or TunnelState.Starting)) return;
+        if (desired.Mode == ConnectionMode.Tun && singBox == null) return;
+        if (!probes.TryBegin(out var token)) return;
         var gen = generation;
-        var probe = ++probeSerial;
         var process = xray;
         var testURL = desired.Selector?.TestURL ?? "https://www.gstatic.com/generate_204";
         var timeout = Math.Clamp(desired.Selector?.TimeoutSec ?? 10, 2, 30);
         Task.Run(async () =>
         {
-            var ms = await Probe(Paths.SocksPort, testURL, timeout);
+            var ms = await Probe(Paths.SocksPort, testURL, timeout, token);
             lock (gate)
             {
-                if (gen != generation || process != xray || probe != probeSerial) return;
+                if (!probes.Complete(token) || gen != generation || process != xray) return;
                 var ok = ms >= 0;
                 healthy = ok; latencyMs = ok ? ms : null;
                 if (ok)
                 {
-                    healthFailStreak = 0; xrayFailStreak = 0;
-                    if (state is TunnelState.Reconnecting or TunnelState.Starting) state = TunnelState.Running;
+                    healthFailStreak = 0; xrayFailStreak = 0; tunFailStreak = 0;
+                    if (state == TunnelState.Starting) state = TunnelState.Running;
                     since ??= DateTimeOffset.Now;
                 }
                 else
@@ -724,16 +774,24 @@ public sealed class Supervisor
     }
 
     /// Время ответа через локальный socks-порт, мс; -1 — нет ответа.
-    static async Task<int> Probe(int port, string url, int timeoutSec)
+    static async Task<int> Probe(int port, string url, int timeoutSec, CancellationToken token)
     {
         try
         {
             using var http = MakeHttp(port, TimeSpan.FromSeconds(timeoutSec));
             var sw = Stopwatch.StartNew();
-            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
             return (int)resp.StatusCode is >= 200 and < 400 ? (int)sw.ElapsedMilliseconds : -1;
         }
         catch { return -1; }
+    }
+
+    void InvalidateHealth()
+    {
+        probes.Cancel();
+        healthy = null;
+        latencyMs = null;
+        statsCache = default;
     }
 
     void RestartXray()
@@ -755,17 +813,18 @@ public sealed class Supervisor
     void SwitchToAlive()
     {
         if (desired.Selector is not { } sel || xray == null) return;
+        if (!probes.TryBegin(out var token)) return;
         var cur = desired.Current ?? "p0";
         var gen = generation;
         Log.Write($"Сервер {cur} не отвечает {FailLimit} проверки подряд — ищу рабочий");
         Task.Run(async () =>
         {
             var tasks = Enumerable.Range(0, sel.Candidates).Where(i => $"p{i}" != cur)
-                .Select(async i => ($"p{i}", await Probe(Paths.ProbeBasePort + i, sel.TestURL, Math.Max(2, sel.TimeoutSec)))).ToList();
+                .Select(async i => ($"p{i}", await Probe(Paths.ProbeBasePort + i, sel.TestURL, Math.Clamp(sel.TimeoutSec, 2, 30), token))).ToList();
             var res = (await Task.WhenAll(tasks)).Where(r => r.Item2 >= 0).ToList();
             lock (gate)
             {
-                if (gen != generation || !desired.Active) return;
+                if (!probes.Complete(token) || gen != generation || !desired.Active) return;
                 if (res.Count == 0) { Log.Write("Ни один сервер из списка не ответил"); RestartXray(); return; }
                 var best = res.MinBy(r => r.Item2);
                 desired.Current = best.Item1; SaveDesired();
@@ -790,7 +849,14 @@ public sealed class Supervisor
         }
         catch (Exception e)
         {
-            Log.Write("Системный прокси: " + e.Message);
+            failReason = "Системный прокси: " + e.Message;
+            Log.Write(failReason);
+            if (on)
+            {
+                proxySet = false;
+                try { systemProxy.Restore(); }
+                catch (Exception rollback) { Log.Write("Не удалось вернуть прокси: " + rollback.Message); }
+            }
             state = TunnelState.Failed;
         }
     }
@@ -815,7 +881,7 @@ public sealed class Supervisor
         if (xray != null && state is TunnelState.Running or TunnelState.Reconnecting or TunnelState.Starting)
         {
             var (up, down, active) = Stats();
-            s.Uplink = up; s.Downlink = down; s.ActiveOutbound = Balanced ? desired.Current : active;
+            s.Uplink = up; s.Downlink = down; s.ActiveOutbound = desired.Current ?? active;
         }
         return s;
     }
@@ -826,7 +892,8 @@ public sealed class Supervisor
         var api = $"--server=127.0.0.1:{Paths.ApiPort}";
         long up = 0, down = 0;
         var (c, o) = RunSync(Paths.Xray, ["api", "statsquery", api, "-pattern", "outbound>>>"], timeoutMs: 3000);
-        if (c == 0 && Json.ParseObject(o)?.Arr("stat") is { } stats)
+        if (c != 0) return (statsCache.up, statsCache.down, statsCache.active);
+        if (Json.ParseObject(o)?.Arr("stat") is { } stats)
         {
             foreach (var st in stats.OfType<JsonObject>())
             {
@@ -837,7 +904,12 @@ public sealed class Supervisor
             }
         }
         string? active = null;
-        // Ответ: «- Selects: 1 p8» — берём первый выбранный после «Selects».
+        // Для единственного сервера балансировщика нет. Для группы Status использует desired.Current.
+        if (!Balanced || desired.Current != null)
+        {
+            statsCache = (DateTime.UtcNow, up, down, desired.Current);
+            return (up, down, desired.Current);
+        }
         var (c2, o2) = RunSync(Paths.Xray, ["api", "bi", api, "auto"], timeoutMs: 3000);
         if (c2 == 0)
         {
@@ -859,15 +931,16 @@ public sealed class Supervisor
 
     void SaveDesired()
     {
-        try { File.WriteAllText(Paths.DaemonState, Json.Serialize(desired)); } catch { }
+        try
+        {
+            WriteFile(Paths.DaemonState + ".tmp", Json.Serialize(desired));
+            File.Move(Paths.DaemonState + ".tmp", Paths.DaemonState, true);
+        }
+        catch (Exception e) { Log.Write("Не удалось сохранить состояние: " + e.Message); }
     }
 
     static void WriteFile(string path, string text) => File.WriteAllText(path, text, new UTF8Encoding(false));
 
-    static void Replace(string from, string to)
-    {
-        try { File.Move(from, to, overwrite: true); } catch (Exception e) { Log.Write($"Не заменить {Path.GetFileName(to)}: {e.Message}"); }
-    }
 
     static void TryDelete(string path) { try { File.Delete(path); } catch { } }
 

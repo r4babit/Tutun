@@ -15,6 +15,7 @@ public sealed class UiPrefs
     public DateTimeOffset? UpdateLastCheck { get; set; }
     /// Версия, о которой уже уведомили (уведомляем один раз).
     public string? UpdateNotified { get; set; }
+    public HashSet<string> HwidGrants { get; set; } = [];
     public bool FavoritesCollapsed { get; set; }
     public string ManualListMode { get; set; } = "countries";
     public string ManualListSort { get; set; } = "name";
@@ -30,13 +31,15 @@ public sealed class UiPrefs
         return new UiPrefs();
     }
 
-    public void Save()
+    public bool Save()
     {
         try
         {
             Directory.CreateDirectory(Paths.UserDir);
-            File.WriteAllText(FilePath, Json.Serialize(this, pretty: true));
+            File.WriteAllText(FilePath + ".tmp", Json.Serialize(this, pretty: true));
+            File.Move(FilePath + ".tmp", FilePath, overwrite: true);
+            return true;
         }
-        catch { }
+        catch { return false; }
     }
 }

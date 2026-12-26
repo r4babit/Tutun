@@ -33,11 +33,46 @@ foreach ($f in "Tutun.exe", "Tutun.Service.exe", "bin\xray.exe", "bin\sing-box.e
     if (-not (Test-Path (Join-Path $dist $f))) { throw "нет $f" }
 }
 if ($env:TUTUN_WIN_SIGN_THUMBPRINT) {
-    $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kitsin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Where-Object FullName -like "*x64*" | Select-Object -First 1
+    $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue | Where-Object FullName -like "*x64*" | Select-Object -First 1
     if (-not $signtool) { throw "нет signtool.exe (Windows SDK)" }
     & $signtool.FullName sign /sha1 $env:TUTUN_WIN_SIGN_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Join-Path $dist "Tutun.exe") (Join-Path $dist "Tutun.Service.exe")
     if ($LASTEXITCODE -ne 0) { throw "подпись не удалась" }
 }
+# Inno распаковывает временный комплект, поэтому он не может сам вывести список
+# файлов для удаления из [Files]. Пишем список рядом с пакетом, вне архива ZIP.
+function Write-TutunInstallerManifest([string]$Payload) {
+    $items = @(Get-ChildItem -LiteralPath $Payload -Recurse -Force)
+    $files = @($items | Where-Object { -not $_.PSIsContainer })
+    $directories = @($items | Where-Object PSIsContainer | Sort-Object FullName)
+    $emptyDirs = [Collections.Generic.List[string]]::new()
+    $cleanup = [Collections.Generic.List[string]]::new()
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add("#define PayloadCount $($files.Count)")
+    $lines.Add("#define PayloadExtraSpace $(2 * ($files | Measure-Object Length -Sum).Sum)")
+    $lines.Add('[Dirs]')
+    $lines.Add('Name: "{code:StagingDir}"; Flags: deleteafterinstall')
+    foreach ($item in $directories + $files) {
+        $path = $item.FullName.Substring($Payload.Length + 1)
+        if ($path.Contains('{') -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Недопустимый путь в пакете Tutun ($path)"
+        }
+        $installed = $path -replace '^bin(?=\\|$)', 'cores'
+        if ($item.PSIsContainer) {
+            $lines.Add('Name: "{code:StagingDir}\' + $path + '"; Flags: deleteafterinstall')
+            $emptyDirs.Insert(0, 'Type: dirifempty; Name: "{app}\' + $installed + '"')
+        } else {
+            foreach ($suffix in '', '.old') {
+                $cleanup.Add('Type: files; Name: "{app}\' + $installed + $suffix + '"')
+            }
+        }
+    }
+    $lines.Add('[UninstallDelete]')
+    $lines.AddRange($cleanup)
+    $lines.AddRange($emptyDirs)
+    $manifest = Join-Path (Split-Path -Parent $Payload) 'Tutun-payload.iss'
+    [IO.File]::WriteAllLines($manifest, $lines, [Text.UTF8Encoding]::new($true))
+}
+Write-TutunInstallerManifest $dist
 Write-Output "Готово: $dist"
 if ($Release) {
     $zip = Join-Path $root "dist\Tutun-Windows-x64.zip"

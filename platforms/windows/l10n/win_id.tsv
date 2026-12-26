@@ -154,3 +154,19 @@ VPN не отключится: подключение держит служба,
 МБ/с	MB/s
 Мбит/с	Mbit/s
 Повторить подключение	Coba sambungkan lagi
+Восстановить Tutun	Perbaiki Tutun
+Восстанавливаю Tutun…	Memperbaiki Tutun…
+Проверяю Tutun…	Memeriksa Tutun…
+Не удалось запустить Tutun. Повторите попытку.	Tutun tidak dapat dimulai. Coba lagi.
+Tutun готов к работе	Tutun siap digunakan
+Tutun установлен для другого пользователя Windows	Tutun terpasang untuk pengguna Windows lain
+VPN недоступен	VPN tidak tersedia
+Для восстановления нужны права администратора.	Perbaikan memerlukan hak administrator.
+Диагностика	Diagnostik
+Закрыть Tutun без отключения VPN	Tutup Tutun tanpa memutuskan VPN
+Не удалось загрузить журнал.	Log tidak dapat dimuat.
+VPN может ненадолго отключиться.	VPN mungkin terputus sesaat.
+При обновлении VPN может ненадолго отключиться. Tutun восстановит подключение автоматически.	VPN mungkin terputus sesaat selama pembaruan. Tutun akan terhubung kembali secara otomatis.
+В режиме «Весь трафик» Tutun блокирует интернет с начала подключения и при обрыве VPN. Если фоновая защита аварийно завершится, Windows снимет блокировку.	Dalam mode Semua Lalu Lintas, Tutun memblokir internet saat menyambungkan dan jika VPN terputus. Jika perlindungan latar belakang berhenti mendadak, Windows membuka blokir.
+Если выбранный вручную сервер перестанет отвечать, Tutun переключится на самый быстрый из доступных.	Jika server yang dipilih secara manual berhenti merespons, Tutun beralih ke server tercepat yang tersedia.
+После перезагрузки Windows Tutun восстановит активное VPN-подключение в фоновом режиме.	Setelah Windows dimulai ulang, Tutun memulihkan koneksi VPN aktif di latar belakang.

@@ -36,7 +36,7 @@ public static class InfoWindows
         void Fill()
         {
             var text = string.Join(Environment.NewLine, m.Status.Log.Where(line => line.Contains(filter.Text, StringComparison.CurrentCultureIgnoreCase)));
-            if (!m.DaemonReachable) text = "Служба не отвечает. Полный журнал: " + Paths.Log;
+            if (!m.DaemonReachable) text = L.T("Не удалось загрузить журнал.") + Environment.NewLine + Paths.Log;
             if (box.Text == text) return;
             var atEnd = box.VerticalOffset + box.ViewportHeight >= box.ExtentHeight - 4;
             box.Text = text;

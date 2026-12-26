@@ -154,3 +154,19 @@ VPN не отключится: подключение держит служба,
 МБ/с	MB/sn
 Мбит/с	Mbit/sn
 Повторить подключение	Bağlantıyı yeniden dene
+Восстановить Tutun	Tutun'u onar
+Восстанавливаю Tutun…	Tutun onarılıyor…
+Проверяю Tutun…	Tutun kontrol ediliyor…
+Не удалось запустить Tutun. Повторите попытку.	Tutun başlatılamadı. Tekrar deneyin.
+Tutun готов к работе	Tutun hazır
+Tutun установлен для другого пользователя Windows	Tutun başka bir Windows kullanıcısı için yüklü
+VPN недоступен	VPN kullanılamıyor
+Для восстановления нужны права администратора.	Onarım için yönetici hakları gerekiyor.
+Диагностика	Tanılama
+Закрыть Tutun без отключения VPN	VPN bağlantısını kesmeden Tutun'u kapat
+Не удалось загрузить журнал.	Günlük yüklenemedi.
+VPN может ненадолго отключиться.	VPN bağlantısı kısa süreliğine kesilebilir.
+При обновлении VPN может ненадолго отключиться. Tutun восстановит подключение автоматически.	Güncelleme sırasında VPN bağlantısı kısa süreliğine kesilebilir. Tutun otomatik olarak yeniden bağlanır.
+В режиме «Весь трафик» Tutun блокирует интернет с начала подключения и при обрыве VPN. Если фоновая защита аварийно завершится, Windows снимет блокировку.	“Tüm trafik” modunda Tutun bağlantı kurulurken ve VPN bağlantısı kesilirse interneti engeller. Arka plan koruması çökerse Windows engeli kaldırır.
+Если выбранный вручную сервер перестанет отвечать, Tutun переключится на самый быстрый из доступных.	Elle seçtiğiniz sunucu yanıt vermeyi durdurursa Tutun kullanılabilir en hızlı sunucuya geçer.
+После перезагрузки Windows Tutun восстановит активное VPN-подключение в фоновом режиме.	Windows yeniden başlatıldığında Tutun etkin VPN bağlantısını arka planda geri yükler.

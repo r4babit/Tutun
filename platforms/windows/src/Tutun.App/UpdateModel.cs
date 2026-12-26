@@ -49,7 +49,7 @@ public sealed class UpdateModel
             {
                 UiPrefs.Current.UpdateNotified = Available.Version;
                 AppModel.Shared.RaiseNotify(L.F("Доступно обновление Tutun %@", Available.Version),
-                    "VPN не отключится во время обновления. Установить — в «Настройки → О Tutun»");
+                    Updater.UpdateNote);
             }
             UiPrefs.Current.Save();
         }
@@ -59,7 +59,7 @@ public sealed class UpdateModel
 
     public async Task Install()
     {
-        if (Available is not { } u || Installing != null) return;
+        if (Available is not { } u || Installing != null || AppModel.Shared.ServiceStage != null) return;
         Installing = "Загружаю…";
         DownloadPercent = null;
         Error = null; Changed?.Invoke();

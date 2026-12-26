@@ -70,6 +70,15 @@ public static class UI
         return g;
     }
 
+    // A horizontal StackPanel would measure text at infinite width and hide the actions.
+    public static DockPanel Leading(UIElement icon, FrameworkElement body, double gap)
+    {
+        body.Margin = new Thickness(gap, 0, 0, 0);
+        body.VerticalAlignment = VerticalAlignment.Center;
+        if (icon is FrameworkElement element) element.VerticalAlignment = VerticalAlignment.Center;
+        return new DockPanel { Children = { icon, body } };
+    }
+
     public static Button Flat(UIElement content, Action click, string? tip = null, Thickness? padding = null)
     {
         var b = new Button { Style = S("Flat"), Content = content, Padding = padding ?? new Thickness(0), ToolTip = tip == null ? null : L.T(tip) };
@@ -194,13 +203,26 @@ public static class UI
         Child = T(text, 11, FontWeights.Medium, color),
     };
 
-    public static Border Banner(string text, string color = "Busy")
+    public static Border Banner(string text, string color = "Busy", Action? dismiss = null)
     {
         var c = ((SolidColorBrush)B(color)).Color;
+        var icon = Icon("exclamationmark.triangle", 14, color);
+        icon.Margin = new Thickness(0, 0, 8, 0);
+        var body = new DockPanel();
+        body.Children.Add(icon);
+        if (dismiss != null)
+        {
+            var close = IconButton("xmark", dismiss, "Закрыть", 12);
+            close.Margin = new Thickness(6, 0, 0, 0);
+            System.Windows.Automation.AutomationProperties.SetName(close, L.T("Закрыть"));
+            DockPanel.SetDock(close, Dock.Right);
+            body.Children.Add(close);
+        }
+        body.Children.Add(T(text, 13, color: color, wrap: true));
         return new Border
         {
             Background = new SolidColorBrush(c) { Opacity = 0.12 }, CornerRadius = new CornerRadius(10), Padding = new Thickness(10),
-            Child = H(8, Icon("exclamationmark.triangle", 14, color), T(text, 13, color: color, wrap: true)),
+            Child = body,
         };
     }
 
@@ -208,6 +230,7 @@ public static class UI
     public static FrameworkElement Dropdown<TV>((TV value, string label)[] items, TV current, Action<TV> onChange) where TV : notnull
     {
         var label = T(items.FirstOrDefault(i => i.value.Equals(current)).label ?? current.ToString() ?? "", 13);
+        label.Margin = new Thickness(0,0,10,0);
         var face = Row(label, Icon("chevron.down", 10));
         var button = new Button { Style = S("Flat"), Content = face, Padding = new Thickness(12, 8, 10, 8), HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var host = new Border { Background = B("Card"), BorderBrush = B("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Child = button };
@@ -232,15 +255,42 @@ public static class UI
                 Child = listScroll, Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 14, ShadowDepth = 3, Opacity = 0.4 },
             },
         };
+        void CloseList()
+        {
+            popup.IsOpen = false;
+            button.Focus();
+        }
+        void Navigate(object sender, KeyEventArgs e)
+        {
+            if (!popup.IsOpen) return;
+            if (e.Key == Key.Escape) { e.Handled = true; CloseList(); return; }
+            if (e.Key == Key.Tab) { CloseList(); return; }
+            if (e.Key is not (Key.Up or Key.Down or Key.Home or Key.End) || list.Children.Count == 0) return;
+            int n = list.Children.Count;
+            var index = Keyboard.FocusedElement is UIElement item ? list.Children.IndexOf(item) : -1;
+            if (index < 0) index = Array.FindIndex(items, it => it.value.Equals(current));
+            int next = e.Key switch { Key.Home => 0, Key.End => n - 1, Key.Up => (index+n-1)%n, _ => (index+1)%n };
+            list.Children[next].Focus();
+            ((FrameworkElement)list.Children[next]).BringIntoView();
+            e.Handled = true;
+        }
+        button.PreviewKeyDown += Navigate;
+        list.PreviewKeyDown += Navigate;
         foreach (var (value, text) in items)
         {
             var sel = value.Equals(current);
             var row = Row(T(text, 13, sel ? FontWeights.SemiBold : FontWeights.Normal), sel ? Icon("checkmark", 12, "On") : new Border());
             var opt = Flat(row, () =>
             {
-                popup.IsOpen = false;
+                CloseList();
                 label.Text = L.T(text);
                 current = value;
+                for (int i = 0; i < items.Length; i++)
+                {
+                    bool selected = items[i].value.Equals(value);
+                    ((Button)list.Children[i]).Content = Row(T(items[i].label, 13, selected ? FontWeights.SemiBold : FontWeights.Normal),
+                        selected ? Icon("checkmark", 12, "On") : new Border());
+                }
                 onChange(value);
             }, null, new Thickness(10, 7, 10, 7));
             list.Children.Add(opt);
@@ -301,8 +351,9 @@ public static class UI
         var m = new ContextMenu();
         foreach (var (title, action) in items)
         {
-            if (title == null) { m.Items.Add(new Separator()); continue; }
+            if (title == null) { m.Items.Add(new Separator { Style = S("MenuDivider") }); continue; }
             var mi = new MenuItem { Header = L.T(title) };
+            if (title is "Удалить" or "Скрыть") mi.Foreground = Hex("#FF949C");
             if (action != null) mi.Click += (_, _) => action();
             m.Items.Add(mi);
         }
@@ -342,9 +393,31 @@ public static class Loc
 
 public static class StatusText
 {
+    public static string Tray(AppModel model)
+    {
+        var title = "Tutun — " + L.T(Title(model));
+        if (model.DaemonReachable && model.IsConnected && model.CurrentCountryName is { Length: > 0 } country)
+            title += ": " + country;
+        var ping = model.DaemonReachable && model.Status.State == TunnelState.Running && model.Status.Healthy == true
+            ? model.CurrentLatency
+            : null;
+        var suffix = ping is >= 0 ? " · " + L.F("%@ мс", ping.Value) : "";
+        var limit = 127 - suffix.Length;
+        if (title.Length > limit)
+        {
+            var end = limit - 1;
+            if (char.IsHighSurrogate(title[end - 1])) end--;
+            title = title[..end] + "…";
+        }
+        return title + suffix;
+    }
+
+    public static string Title(AppModel model) =>
+        model.ServiceStage ?? (model.IsInitializing ? "Проверяю Tutun…" : Title(model.Status, model.DaemonReachable));
+
     public static string Title(DaemonStatus s, bool reachable)
     {
-        if (!reachable) return "Служба не запущена";
+        if (!reachable) return "VPN недоступен";
         if (s.EmergencyBlock && s.State == TunnelState.Stopped) return "Трафик вне VPN заблокирован";
         return s.State switch
         {

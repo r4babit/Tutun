@@ -11,6 +11,8 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../src/Tutun.App/PackageInstall.cs" Link="PackageInstall.cs" />
+    <Compile Include="../../src/Tutun.Service/ProbeSlot.cs" Link="ProbeSlot.cs" />
     <ProjectReference Include="..\..\src\Tutun.Core\Tutun.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -26,19 +26,29 @@ sealed class ServiceWorker : BackgroundService
         try { ownerText = File.ReadAllText(Paths.OwnerFile).Trim(); owner = new SecurityIdentifier(ownerText); }
         catch
         {
-            Log.Write("Нет владельца установки (owner.sid). Переустановите службу через Tutun.");
+            Log.Write("Нет владельца установки (owner.sid). Восстановите Tutun.");
             throw;
         }
         supervisor = new Supervisor(owner.Value);
         supervisor.Boot();
         StartNetworkWatch(stop);
-        Log.Write($"Канал готов, владелец {owner.Value}");
+        var announced = false;
         while (!stop.IsCancellationRequested)
         {
             NamedPipeServerStream pipe;
             try { pipe = CreatePipe(); }
             catch (Exception e) { Log.Write("Не создать канал: " + e.Message); await Task.Delay(1000, stop); continue; }
-            try { await pipe.WaitForConnectionAsync(stop); }
+            try
+            {
+                if (!announced)
+                {
+                    File.WriteAllLines(Paths.ReadyFile + ".tmp", [DaemonStatus.DaemonVersion, Environment.ProcessId.ToString()]);
+                    File.Move(Paths.ReadyFile + ".tmp", Paths.ReadyFile, true);
+                    announced = true;
+                    Log.Write("Tutun готов к работе");
+                }
+                await pipe.WaitForConnectionAsync(stop);
+            }
             catch (OperationCanceledException) { pipe.Dispose(); break; }
             catch (Exception e) { Log.Write("Канал: " + e.Message); pipe.Dispose(); continue; }
             _ = Task.Run(() => Serve(pipe), CancellationToken.None);
@@ -62,7 +72,8 @@ sealed class ServiceWorker : BackgroundService
             })
             .OfType<string>().OrderBy(x => x));
 
-        var last = Signature();
+        string last;
+        try { last = Signature(); } catch { last = ""; }
         var pending = 0;
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += (_, _) =>
         {
@@ -70,7 +81,7 @@ sealed class ServiceWorker : BackgroundService
             var my = Interlocked.Increment(ref pending);
             _ = Task.Delay(3000).ContinueWith(_ =>
             {
-                if (my != Volatile.Read(ref pending)) return;
+                if (stop.IsCancellationRequested || my != Volatile.Read(ref pending)) return;
                 string now;
                 try { now = Signature(); } catch { return; }
                 if (now == last) return;
@@ -125,7 +136,6 @@ sealed class ServiceWorker : BackgroundService
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await pipe.WriteAsync(data, cts.Token);
             await pipe.FlushAsync(cts.Token);
-            pipe.WaitForPipeDrain();
         }
         catch { }
     }

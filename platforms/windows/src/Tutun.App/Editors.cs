@@ -18,6 +18,24 @@ static class Dialogs
         return w;
     }
 
+    public static bool Confirm(Window owner, string title, string detail, string action, bool destructive = false)
+    {
+        var w = Make(owner, "Tutun", 410);
+        var cancel = Btn("Отмена", () => w.DialogResult = false);
+        cancel.IsCancel = true;
+        var accept = Btn(action, () => w.DialogResult = true, primary: true);
+        if (destructive) accept.Background = accept.BorderBrush = Hex("#FF949C");
+        accept.Margin = new Thickness(10,0,0,0);
+        var text = T(detail, 14, color: "Text2", wrap: true);
+        text.MaxHeight = 130;
+        text.TextTrimming = TextTrimming.CharacterEllipsis;
+        var body = V(16, T(title, 19, FontWeights.SemiBold, wrap: true), text, new UniformGrid3(cancel, accept));
+        body.Margin = new Thickness(22);
+        w.Content = body;
+        w.Loaded += (_, _) => cancel.Focus();
+        return w.ShowDialog() == true;
+    }
+
     public static FrameworkElement Label(string text) { var t = T(text, 13, color: "Text2"); t.Margin = new Thickness(0, 10, 0, 4); return t; }
 }
 
@@ -115,6 +133,17 @@ public static class SubscriptionInfo
         var buttons = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         void Add(Button b) { b.Margin = new Thickness(0, 0, 8, 8); buttons.Children.Add(b); }
         Add(toggle);
+        var key = SubscriptionFetcher.PermissionKey(s);
+        if (UiPrefs.Current.HwidGrants.Contains(key))
+            Add(Btn("Отозвать разрешение на HWID", () =>
+            {
+                UiPrefs.Current.HwidGrants.Remove(key);
+                if (!UiPrefs.Current.Save())
+                {
+                    MessageBox.Show(w, L.T("Не удалось сохранить отзыв разрешения. После перезапуска проверьте его снова."), "Tutun");
+                }
+                w.Close();
+            }));
         Add(Btn("Скопировать", () => Clipboard.SetText(s.Url)));
         Add(Btn("QR-код", () => QR.Show(w, s.Name, s.Url)));
         Add(Btn("Обновить сейчас", () => { _ = m.Update(s.Id); w.Close(); }));
@@ -122,7 +151,7 @@ public static class SubscriptionInfo
         if (s.WebPageURL is { } web && ConnectionValidation.HttpURL(web)) Add(Btn("Кабинет", () => SystemIntegration.OpenUrl(web)));
         var del = Btn("Удалить", () =>
         {
-            if (MessageBox.Show(w, $"Удалить подписку «{s.Name}» и её серверы?", "Tutun", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            if (Dialogs.Confirm(w, "Удалить подписку и её серверы?", s.Name, "Удалить", true))
             { m.RemoveSubscription(s.Id); w.Close(); }
         });
         del.Foreground = B("Bad");

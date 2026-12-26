@@ -42,7 +42,8 @@ public sealed class SystemProxy(string ownerSid)
             }
             using (var conn = key.OpenSubKey("Connections"))
                 if (conn?.GetValue("DefaultConnectionSettings") is byte[] blob) b.ConnectionBlob = Convert.ToBase64String(blob);
-            File.WriteAllText(BackupPath, Json.Serialize(b));
+            File.WriteAllText(BackupPath + ".tmp", Json.Serialize(b));
+            File.Move(BackupPath + ".tmp", BackupPath);
         }
         var server = $"127.0.0.1:{Paths.HttpPort}";
         key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
@@ -61,7 +62,7 @@ public sealed class SystemProxy(string ownerSid)
     public void Restore()
     {
         if (!File.Exists(BackupPath)) return;
-        var b = Json.Deserialize<Backup>(File.ReadAllText(BackupPath)) ?? new Backup();
+        var b = Json.Deserialize<Backup>(File.ReadAllText(BackupPath)) ?? throw new InvalidDataException("Пустая копия параметров прокси");
         using (var key = OpenKey())
         {
             foreach (var (k, v) in b.Dwords) { if (v is int i) key.SetValue(k, i, RegistryValueKind.DWord); else key.DeleteValue(k, false); }

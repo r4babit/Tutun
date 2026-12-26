@@ -5,6 +5,30 @@ using Tutun.Core;
 
 namespace Tutun.App;
 
+// Only mute the processes that were on screen. A restarted client has a new PID.
+public sealed class VpnWarnings
+{
+    readonly HashSet<(string Name, int Pid)> muted = new();
+    HashSet<(string Name, int Pid)> active = new();
+    public string Visible { get; private set; } = "";
+
+    public bool Update(IEnumerable<(string Name, int Pid)> clients)
+    {
+        active = clients.ToHashSet();
+        muted.IntersectWith(active);
+        var next = string.Join(", ", active.Except(muted).Select(c => c.Name).Distinct().Order());
+        if (next == Visible) return false;
+        Visible = next;
+        return true;
+    }
+
+    public void Dismiss()
+    {
+        muted.UnionWith(active);
+        Visible = "";
+    }
+}
+
 public sealed class DayStat { public long Up { get; set; } public long Down { get; set; } }
 
 public enum SidePanel { Servers, Settings, Add }
@@ -56,7 +80,23 @@ public sealed class AppModel
     public List<double> History = Enumerable.Repeat(0.0, 60).ToList();
     public bool UpdatingSubs;
     public IPInfo? IpVPN, IpDirect;
-    public List<string> ConflictList = new();
+    public VpnWarnings Warnings { get; } = new();
+    public void DismissWarnings() { Warnings.Dismiss(); Raise(); }
+
+    bool scanning;
+    async Task ScanClients()
+    {
+        if (scanning) return;
+        scanning = true;
+        try
+        {
+            var clients = await Task.Run(SystemIntegration.Conflicts);
+            if (Warnings.Update(clients)) Raise();
+        }
+        catch (System.ComponentModel.Win32Exception) { } // Retry on the next tick.
+        finally { scanning = false; }
+    }
+
     public SidePanel? Panel;
     public HashSet<string> CollapsedGroups = new();
 
@@ -73,6 +113,7 @@ public sealed class AppModel
     string? lastActive;
     TunnelState lastState = TunnelState.Stopped;
     int lastProxyGeneration = -1;
+    long statusRequest, ipRequest, connectionAction;
     bool loaded;
     readonly DispatcherTimer saveTimer;
     readonly List<DispatcherTimer> timers = new();
@@ -80,7 +121,7 @@ public sealed class AppModel
     AppModel()
     {
         saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        saveTimer.Tick += (_, _) => { saveTimer.Stop(); SaveNow(); };
+        saveTimer.Tick += (_, _) => { saveTimer.Stop(); TrySave(); };
     }
 
     public void Start()
@@ -92,9 +133,12 @@ public sealed class AppModel
             Applied.Hwid = Settings.Hwid;
         }
         loaded = true;
-        SaveNow();
+        TrySave();
+        IsInitializing = true;
         _ = WatchService();
-        Every(TimeSpan.FromSeconds(1), RefreshStatus);
+        Every(TimeSpan.FromSeconds(1), () => !IsInitializing && ServiceStage == null ? RefreshStatus() : Task.CompletedTask);
+        Every(TimeSpan.FromSeconds(30), ScanClients);
+        _ = ScanClients();
         Every(TimeSpan.FromMinutes(10), Periodic);
         _ = Startup();
     }
@@ -103,12 +147,12 @@ public sealed class AppModel
     {
         while (true)
         {
-            if (!DaemonReachable || Status.Version != DaemonStatus.DaemonVersion) { await Task.Delay(3000); continue; }
+            if (ServiceStage != null || !DaemonReachable || Status.Version != DaemonStatus.DaemonVersion) { await Task.Delay(3000); continue; }
             try
             {
                 var revision = Status.Revision;
                 var change = await Call(new DaemonRequest { Cmd = DaemonCommand.WaitForChange, Revision = revision }, TimeSpan.FromSeconds(12));
-                if (change.Revision != Status.Revision) await RefreshStatus();
+                if (ServiceStage == null && change.Revision != Status.Revision) await RefreshStatus();
             }
             catch { await Task.Delay(3000); }
         }
@@ -116,11 +160,12 @@ public sealed class AppModel
 
     async Task Startup()
     {
-        await RefreshStatus();
-        ConflictList = SystemIntegration.Conflicts();
+        var action = connectionAction;
+        try { await RefreshStatus(); }
+        finally { IsInitializing = false; Raise(); }
         if (Applied.UpdateSubsOnLaunch) await UpdateDueSubscriptions(force: true);
         if (Applied.PingOnLaunch) await PingAll();
-        if (Applied.ConnectOnLaunch && !IsConnected && DaemonReachable) await Connect();
+        if (action == connectionAction && Applied.ConnectOnLaunch && !IsConnected && DaemonReachable && !DaemonOutdated) await Connect();
         await Periodic();
         await UpdateModel.Shared.CheckIfDue();
     }
@@ -147,11 +192,11 @@ public sealed class AppModel
         _ => null
     };
 
-    public string ToggleTitle => ConnectionProgress ?? (Status.State == TunnelState.Failed ? "Повторить подключение" :
+    public string ToggleTitle => ConnectRequested ? "Подключение…" : (Status.State == TunnelState.Failed ? "Повторить подключение" :
         IsConnected || Status.EmergencyBlock ? "Отключить" : "Подключить");
 
     public bool IsConnected => Status.State is TunnelState.Running or TunnelState.Reconnecting or TunnelState.Starting;
-    public bool ServiceInstalled => Installer.ServiceInstalled;
+    public bool IsInitializing { get; private set; }
     public bool DaemonOutdated => DaemonReachable && Status.Version != DaemonStatus.DaemonVersion;
     public bool NeedsApply => !Settings.SameAs(Applied);
 
@@ -190,7 +235,7 @@ public sealed class AppModel
     {
         get
         {
-            if (Status.ActiveOutbound is { Length: > 1 } tag && int.TryParse(tag[1..], out var i) && i < lastCandidates.Count) return DisplayName(lastCandidates[i]);
+            if (Status.ActiveOutbound is { Length: > 1 } tag && int.TryParse(tag[1..], out var i) && i >= 0 && i < lastCandidates.Count) return DisplayName(lastCandidates[i]);
             if (lastCandidates.Count == 1) return DisplayName(lastCandidates[0]);
             return null;
         }
@@ -207,7 +252,8 @@ public sealed class AppModel
         }
     }
 
-    public int? CurrentLatency => CurrentServer is { } s && Pings.TryGetValue(s.Id, out var p) && p >= 0 ? p : (IsConnected ? Status.LatencyMs : null);
+    public int? CurrentLatency => Status.State == TunnelState.Running && Status.Healthy == true && Status.LatencyMs is >= 0
+        ? Status.LatencyMs : CurrentServer is { } s && Pings.TryGetValue(s.Id, out var p) && p >= 0 ? p : (IsConnected ? Status.LatencyMs : null);
 
     public string? CurrentCountryName
     {
@@ -275,6 +321,12 @@ public sealed class AppModel
         Hidden = Hidden.ToList(), LastExpiryWarn = lastExpiryWarn, LastCandidateIDs = lastCandidates.Select(s => s.Id).ToList(), Pings = Pings,
     };
 
+    void TrySave()
+    {
+        try { SaveNow(); }
+        catch (Exception e) { Message = L.F("Не удалось сохранить настройки: %@", e.Message); }
+    }
+
     public void ScheduleSave() { if (!loaded) return; saveTimer.Stop(); saveTimer.Start(); }
 
     /// Атомарная запись: во временный файл, потом замена. Папка %APPDATA% доступна только пользователю.
@@ -316,6 +368,11 @@ public sealed class AppModel
         catch (Exception e)
         {
             Applied = old;
+            if (old.LaunchAtLogin != candidate.LaunchAtLogin)
+            {
+                try { SystemIntegration.SetLaunchAtLogin(old.LaunchAtLogin); }
+                catch (Exception rollback) { Message = e.Message + ". Автозапуск: " + rollback.Message; Raise(); return; }
+            }
             Message = L.F("Не удалось сохранить настройки: %@", e.Message);
             Raise();
             return;
@@ -334,15 +391,18 @@ public sealed class AppModel
 
     public async Task RefreshStatus()
     {
+        var id = ++statusRequest;
         try
         {
             var s = await Call(new DaemonRequest { Cmd = DaemonCommand.Status }, TimeSpan.FromSeconds(5));
+            if (id != statusRequest) return;
             DaemonReachable = true;
             Account(s);
             Status = s;
         }
         catch
         {
+            if (id != statusRequest || (Busy && ServiceStage == null)) return;
             DaemonReachable = false;
             Status = new DaemonStatus();
         }
@@ -359,7 +419,7 @@ public sealed class AppModel
     {
         var now = DateTime.Now;
         long du = 0, dd = 0;
-        if (lastSample is { } l && s.Uplink >= l.up && s.Downlink >= l.down)
+        if (lastState == TunnelState.Running && s.State == TunnelState.Running && lastSample is { } l && s.Uplink >= l.up && s.Downlink >= l.down)
         {
             du = s.Uplink - l.up; dd = s.Downlink - l.down;
             var dt = Math.Max((now - l.t).TotalSeconds, 0.1);
@@ -410,7 +470,7 @@ public sealed class AppModel
 
     public Task Toggle()
     {
-        if (Busy || ConnectionProgress != null) return Task.CompletedTask;
+        if (Busy || ConnectRequested) return Task.CompletedTask;
         return IsConnected || (Status.State == TunnelState.Stopped && Status.EmergencyBlock) ? Disconnect() : Connect();
     }
 
@@ -421,8 +481,7 @@ public sealed class AppModel
         var settings = Applied.Copy();
         var selected = Servers.FirstOrDefault(s => s.Id == settings.SelectedServerID);
         var profile = Profiles.FirstOrDefault(p => p.Id == settings.ActiveProfileID);
-        if (!DaemonReachable) { Message = ServiceInstalled ? "Служба Tutun не отвечает — переустановите её в «Настройки → О Tutun»" : "Служба не установлена — нажмите «Установить службу»"; return; }
-        if (DaemonOutdated) { Message = "Служба устарела — нажмите «Обновить службу» в настройках"; return; }
+        if (!DaemonReachable || DaemonOutdated) { Message = "Не удалось запустить Tutun. Повторите попытку."; return; }
         if (Servers.Count == 0) { Message = "Нет серверов — добавьте подписку"; return; }
         if (!settings.AutoSelect && settings.SelectedCountry == null && selected != null && LinkParser.RejectReason(selected) is { } why)
         { Message = L.F("«%@»: %@. Выберите другой сервер.", DisplayName(selected), why); return; }
@@ -430,6 +489,7 @@ public sealed class AppModel
         if (candidates.Count == 0) { Message = "Нет подходящих серверов"; return; }
         var chain = settings.ChainServerID is { } cid ? Servers.FirstOrDefault(s => s.Id == cid) : null;
         if (chain != null && candidates.Any(c => c.Id == chain.Id)) chain = null;
+        connectionAction++; ipRequest++;
         Busy = true; ConnectRequested = true; Raise();
         try
         {
@@ -449,6 +509,7 @@ public sealed class AppModel
                 DaemonStatus s;
                 try { s = await Call(new DaemonRequest { Cmd = DaemonCommand.Start, Connection = plan, ServerLabel = label }); }
                 catch (Exception e) { Message = e.Message; return; }
+                statusRequest++;
                 Status = s;
                 if (s.Ok)
                 {
@@ -496,7 +557,14 @@ public sealed class AppModel
     {
         if (Busy) return;
         Busy = true; Raise();
-        try { Status = await Call(new DaemonRequest { Cmd = DaemonCommand.Stop }); Message = null; IpVPN = null; }
+        connectionAction++; ipRequest++;
+        try
+        {
+            Status = await Call(new DaemonRequest { Cmd = DaemonCommand.Stop });
+            statusRequest++;
+            Message = Status.Error;
+            IpVPN = null;
+        }
         catch (Exception e) { Message = e.Message; }
         finally { Busy = false; Raise(); }
     }
@@ -544,7 +612,7 @@ public sealed class AppModel
         }
     }
 
-    public async Task Select(Server? server)
+    public async Task Select(Server? server, bool connect = true)
     {
         RuntimeChange(s =>
         {
@@ -555,19 +623,19 @@ public sealed class AppModel
             }
             else { s.AutoSelect = true; s.SelectedCountry = null; }
         });
-        await Connect();
+        if (connect) await Connect();
     }
 
-    public async Task SelectCountry(string code)
+    public async Task SelectCountry(string code, bool connect = true)
     {
         RuntimeChange(s => { s.SelectedCountry = code; s.SelectedServerID = null; s.AutoSelect = false; });
-        await Connect();
+        if (connect) await Connect();
     }
 
-    public async Task SelectFastest()
+    public async Task SelectFastest(bool connect = true)
     {
         RuntimeChange(s => { s.AutoSelect = true; s.SelectedCountry = null; });
-        await Connect();
+        if (connect) await Connect();
     }
 
     // MARK: избранное и группы
@@ -626,25 +694,51 @@ public sealed class AppModel
 
     // MARK: подписки
 
-    FetchOptions Fetch => new(Applied.Hwid, Applied.SendHWID, Applied.UserAgent, TimeSpan.FromSeconds(Math.Max(5, Applied.SubTimeout)), Applied.AllowHttpSubscriptions);
+    readonly HashSet<Guid> updatingIds = [];
+    FetchOptions Fetch(bool granted) => new(Applied.Hwid, granted, Applied.UserAgent, TimeSpan.FromSeconds(Math.Max(5, Applied.SubTimeout)), Applied.AllowHttpSubscriptions);
 
     public async Task AddSubscription(string url)
     {
         var trimmed = url.Trim();
         if (!trimmed.StartsWith("http", StringComparison.OrdinalIgnoreCase)) { await ImportText(trimmed); return; }
-        if (Subscriptions.Any(s => s.Url == trimmed)) { Message = "Такая подписка уже есть"; return; }
+        if (Subscriptions.FirstOrDefault(s => s.Url == trimmed) is { } existing)
+        {
+            if (existing.LastError != null) await Update(existing.Id);
+            else Message = "Такая подписка уже есть";
+            return;
+        }
         var sub = new Subscription { Name = "Подписка", Url = trimmed };
         Subscriptions.Add(sub);
         await Update(sub.Id);
     }
 
-    public async Task Update(Guid id)
+    public async Task Update(Guid id, bool interactive = true)
     {
         if (Subscriptions.FirstOrDefault(s => s.Id == id) is not { } sub) return;
+        if (!updatingIds.Add(id)) return;
+        var key = SubscriptionFetcher.PermissionKey(sub);
+        var prefs = UiPrefs.Current;
+        bool Current() => Subscriptions.Contains(sub) && SubscriptionFetcher.PermissionKey(sub) == key;
+        bool Confirm(string host)
+        {
+            if (!Current()) return false;
+            var question = L.F("Провайдер %@ требует ID устройства. Разрешить отправку ID, версии Windows и языка только для этой подписки? Разрешение сохранится до отзыва в карточке подписки.", host);
+            if (System.Windows.MessageBox.Show(question, "Tutun · HWID", System.Windows.MessageBoxButton.YesNo,
+                System.Windows.MessageBoxImage.Question, System.Windows.MessageBoxResult.No) != System.Windows.MessageBoxResult.Yes || !Current()) return false;
+            prefs.HwidGrants.Add(key);
+            if (!prefs.Save())
+            {
+                prefs.HwidGrants.Remove(key);
+                throw new SubscriptionException("Не удалось сохранить разрешение на HWID. Проверьте доступ к папке настроек.");
+            }
+            return true;
+        }
         UpdatingSubs = true; Raise();
         try
         {
-            var r = await SubscriptionFetcher.FetchAsync(sub, Fetch);
+            var r = await SubscriptionFetcher.FetchAsync(sub, Fetch(prefs.HwidGrants.Contains(key)),
+                confirmDevice: interactive ? Confirm : null);
+            if (!Current()) return;
             var favs = Servers.Where(s => s.Favorite).Select(s => s.Id).ToHashSet();
             var fresh = r.Servers;
             foreach (var s in fresh) if (favs.Contains(s.Id)) s.Favorite = true;
@@ -678,10 +772,12 @@ public sealed class AppModel
         }
         catch (Exception e)
         {
-            if (Subscriptions.FirstOrDefault(s => s.Id == id) is { } s2) s2.LastError = e.Message;
-            Message = e.Message;
+            if (!Current()) return;
+            sub.LastError = e.Message;
+            Message = L.T(e.Message);
+            ScheduleSave();
         }
-        finally { UpdatingSubs = false; Raise(); }
+        finally { updatingIds.Remove(id); UpdatingSubs = updatingIds.Count > 0; Raise(); }
     }
 
     static List<Server> Dedupe(List<Server> list, List<Server> others)
@@ -698,7 +794,7 @@ public sealed class AppModel
         foreach (var s in Subscriptions.Where(s => s.Enabled).ToList())
         {
             var due = force || s.LastUpdate is not { } lu || (DateTimeOffset.Now - lu).TotalHours > s.UpdateIntervalHours;
-            if (due) await Update(s.Id);
+            if (due) await Update(s.Id, interactive: false);
         }
     }
 
@@ -714,6 +810,8 @@ public sealed class AppModel
 
     public void RemoveSubscription(Guid id)
     {
+        foreach (var sub in Subscriptions.Where(s => s.Id == id))
+            if (UiPrefs.Current.HwidGrants.Remove(SubscriptionFetcher.PermissionKey(sub))) UiPrefs.Current.Save();
         Subscriptions.RemoveAll(s => s.Id == id);
         Servers.RemoveAll(s => s.SubscriptionID == id);
         Profiles.RemoveAll(p => p.FromSubscription == id);
@@ -940,15 +1038,17 @@ public sealed class AppModel
 
     public async Task CheckIP()
     {
+        var id = ++ipRequest;
         var d = SystemIntegration.FetchIP(null);
         var v = IsConnected ? SystemIntegration.FetchIP(Paths.SocksPort) : Task.FromResult<IPInfo?>(null);
-        IpDirect = await d; IpVPN = await v;
+        await Task.WhenAll(d, v);
+        if (id != ipRequest) return;
+        IpDirect = await d; IpVPN = IsConnected ? await v : null;
         Raise();
     }
 
     async Task Periodic()
     {
-        ConflictList = SystemIntegration.Conflicts();
         await UpdateDueSubscriptions();
         if (Applied.GeoAutoUpdate && DaemonReachable && (Applied.GeoLastUpdate is not { } g || (DateTimeOffset.Now - g).TotalDays > 7))
             await UpdateGeo(silent: true);
@@ -1020,20 +1120,23 @@ public sealed class AppModel
 
     public string? ServiceStage { get; private set; }
 
-    public async Task InstallService(bool install = true)
+    public async Task RepairAsync()
     {
-        if (Busy) return;
-        ServiceStage = "Ожидаю подтверждения администратора…";
-        Busy = true; Raise();
+        if (Busy || IsInitializing || UpdateModel.Shared.Installing != null) return;
+        ServiceStage = "Восстанавливаю Tutun…";
+        Busy = true;
+        statusRequest++;
+        Raise();
         try
         {
-            var err = await Installer.RunElevatedAsync(install);
+            var err = await Installer.RepairAsync();
             if (err != null) { Message = err; return; }
-            ServiceStage = install ? "Проверяю службу…" : "Проверяю удаление…"; Raise();
-            await Task.Delay(1500);
+            ServiceStage = "Проверяю Tutun…";
+            Raise();
             await RefreshStatus();
-            Message = install ? (DaemonReachable ? "Служба установлена" : "Служба установлена, но не отвечает — журнал в C:\\ProgramData\\Tutun\\tutun.log") : "Служба удалена";
+            Message = DaemonReachable && !DaemonOutdated ? "Tutun готов к работе" : "Не удалось запустить Tutun. Повторите попытку.";
         }
+        catch (Exception) { Message = "Не удалось запустить Tutun. Повторите попытку."; }
         finally { ServiceStage = null; Busy = false; Raise(); }
     }
 }

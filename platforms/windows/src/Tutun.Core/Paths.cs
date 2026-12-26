@@ -4,7 +4,7 @@ namespace Tutun.Core;
 public static class Paths
 {
     /// Папка установки: служба, приложение и ядра лежат рядом (Program Files\Tutun).
-    /// Служба живёт в подпапке service (её обновляет только кнопка «Обновить службу»), ядра — общие, в bin рядом с окном.
+    /// Сетевые компоненты обновляются вместе с окном, у службы отдельная копия ядер в service/bin.
     public static string InstallDir
     {
         get
@@ -25,6 +25,7 @@ public static class Paths
     public static string RunDir => Path.Combine(DataDir, "run");
     public static string DaemonState => Path.Combine(DataDir, "state.json");
     public static string OwnerFile => Path.Combine(DataDir, "owner.sid");
+    public static string ReadyFile => Path.Combine(DataDir, "runtime.ready");
     public static string Log => Path.Combine(DataDir, "tutun.log");
     public static string GeoDir => Path.Combine(DataDir, "geo");
 

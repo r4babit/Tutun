@@ -13,7 +13,7 @@ public sealed class AddPanel
     readonly AppModel m = AppModel.Shared;
     readonly StackPanel root = new() { Margin = new Thickness(18, 16, 18, 16) };
     readonly StackPanel subs = new();
-    readonly TextBox input = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 138, FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    readonly TextBox input = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 108, FontFamily = new System.Windows.Media.FontFamily("Cascadia Mono, Consolas"), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     Button? addButton;
     string subsSignature = "";
     public FrameworkElement View { get; }
@@ -25,17 +25,14 @@ public sealed class AddPanel
         input.TextChanged += (_, _) => { if (addButton != null) addButton.IsEnabled = !string.IsNullOrWhiteSpace(input.Text); };
     }
 
-    public void Rebuild(bool prefill = false)
+    public void ClearDraft() => input.Clear();
+
+    public void Rebuild()
     {
         if (subs.Parent is Panel oldPanel) oldPanel.Children.Remove(subs);
         root.Children.Clear();
-        if (prefill && string.IsNullOrWhiteSpace(input.Text))
-        {
-            try { var value = Clipboard.GetText().Trim(); if (value.Length <= 16384 && value.Contains("://")) input.Text = value; }
-            catch (System.Runtime.InteropServices.COMException) { }
-        }
         root.Children.Add(T("Добавить", 20, FontWeights.Bold));
-        root.Children.Add(WithTop(Hint("Ссылка подписки (https://…), ссылки серверов (vless, vmess, trojan, ss, hysteria2, tuic, wireguard, socks), happ://add, tutun://, JSON или конфиг WireGuard. Можно перетащить файл в окно."), 6));
+        root.Children.Add(WithTop(Hint("Вставьте ссылку на подписку или сервер. Можно также перетащить файл в окно."), 6));
         input.Margin = new Thickness(0, 12, 0, 0);
         root.Children.Add(input);
         var add = Btn("Добавить", async () =>
@@ -95,7 +92,7 @@ public sealed class AddPanel
             System.Windows.Automation.AutomationProperties.SetName(source, label);
             var text = T(label, 12); text.HorizontalAlignment = HorizontalAlignment.Center;
             source.Content = V(5, PanelSymbols.Draw(symbol, 21, "Text"), text);
-            source.Height = 64;
+            source.Height = 60;
             source.Margin = new Thickness(3);
             sources.Children.Add(source);
         }
@@ -103,17 +100,13 @@ public sealed class AddPanel
         addButton = add;
         add.IsEnabled = !string.IsNullOrWhiteSpace(input.Text);
         root.Children.Add(WithTop(new UniformGrid3(Btn("Отмена", () => owner.SetPanel(null)), Gap(add)), 8));
-        // Keep Windows management commands available below the primary import workflow.
-        var extra = new StackPanel();
-        var disclosure = new Expander { Header = L.T("Дополнительно"), Content = extra, Foreground = B("Text2"), Margin = new Thickness(0,16,0,0) };
-        root.Children.Add(disclosure);
-        extra.Children.Add(WithTop(manual, 10));
-
-        extra.Children.Add(Header("Подписки"));
-        extra.Children.Add(subs);
+        root.Children.Add(WithTop(manual, 10));
+        root.Children.Add(Header("Подписки"));
+        root.Children.Add(subs);
         subsSignature = "";
         RefreshList();
-
+        var extra = new StackPanel();
+        root.Children.Add(extra);
         extra.Children.Add(Header("Общий профиль Tutun"));
         extra.Children.Add(Hint("Формат tutun.profile v1 — для переноса серверов и сетевых настроек между Windows, Mac и Android. Сетевые настройки попадают в черновик: их нужно принять."));
         var imp = Btn("Импорт профиля…", () =>
@@ -146,8 +139,8 @@ public sealed class AddPanel
         foreach (var s in m.Subscriptions)
         {
             var count = m.Servers.Count(x => x.SubscriptionID == s.Id);
-            var sub = s.LastError != null ? T(s.LastError, 11, color: "Bad", wrap: true)
-                : T($"{Format.ServersWord(count)} · обновлено {(s.LastUpdate is { } lu ? lu.LocalDateTime.ToString("dd.MM HH:mm") : "—")}", 11, color: "Text3");
+            var sub = s.LastError != null ? T(s.LastError, 12, color: "Bad", wrap: true)
+                : T(Format.ServersWord(count) + (s.LastUpdate is { } lu ? " · " + L.F("Обновлено %@", lu.LocalDateTime.ToString("dd.MM HH:mm")) : ""), 12, color: "Text3");
             var info = V(2, T(s.Name, 14, FontWeights.SemiBold), sub);
             var upd = IconButton("arrow.clockwise", () => _ = m.Update(s.Id), "Обновить", 13);
             upd.IsEnabled = !m.UpdatingSubs;
@@ -156,6 +149,7 @@ public sealed class AddPanel
             card.Margin = new Thickness(0, 0, 0, 6);
             subs.Children.Add(card);
         }
+        if (m.Subscriptions.Count < 2) return;
         var all = Btn("Обновить все", () => _ = m.UpdateAll());
         all.IsEnabled = !m.UpdatingSubs;
         all.HorizontalAlignment = HorizontalAlignment.Left;

@@ -154,3 +154,19 @@ VPN не отключится: подключение держит служба,
 МБ/с	MB/s
 Мбит/с	Mbit/s
 Повторить подключение	Thử kết nối lại
+Восстановить Tutun	Sửa Tutun
+Восстанавливаю Tutun…	Đang sửa Tutun…
+Проверяю Tutun…	Đang kiểm tra Tutun…
+Не удалось запустить Tutun. Повторите попытку.	Không thể khởi động Tutun. Hãy thử lại.
+Tutun готов к работе	Tutun đã sẵn sàng
+Tutun установлен для другого пользователя Windows	Tutun đã được cài đặt cho người dùng Windows khác
+VPN недоступен	VPN không khả dụng
+Для восстановления нужны права администратора.	Cần quyền quản trị viên để sửa chữa.
+Диагностика	Chẩn đoán
+Закрыть Tutun без отключения VPN	Thoát Tutun mà không ngắt kết nối VPN
+Не удалось загрузить журнал.	Không thể tải nhật ký.
+VPN может ненадолго отключиться.	VPN có thể ngắt kết nối trong giây lát.
+При обновлении VPN может ненадолго отключиться. Tutun восстановит подключение автоматически.	VPN có thể ngắt kết nối trong giây lát khi cập nhật. Tutun sẽ tự động kết nối lại.
+В режиме «Весь трафик» Tutun блокирует интернет с начала подключения и при обрыве VPN. Если фоновая защита аварийно завершится, Windows снимет блокировку.	Trong chế độ “Tất cả lưu lượng”, Tutun chặn Internet khi đang kết nối và khi VPN bị ngắt. Nếu tính năng bảo vệ nền gặp sự cố và dừng hoạt động, Windows sẽ bỏ chặn.
+Если выбранный вручную сервер перестанет отвечать, Tutun переключится на самый быстрый из доступных.	Nếu máy chủ bạn chọn thủ công ngừng phản hồi, Tutun sẽ chuyển sang máy chủ khả dụng nhanh nhất.
+После перезагрузки Windows Tutun восстановит активное VPN-подключение в фоновом режиме.	Sau khi Windows khởi động lại, Tutun sẽ khôi phục kết nối VPN đang hoạt động ở chế độ nền.
